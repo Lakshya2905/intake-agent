@@ -55,6 +55,13 @@ client-specific logic ever.
 
 ## Workflow
 - Small commits after each green eval gate
+- Default flow for ANY change: branch, push the branch, open a PR, merge when
+  the gate is green. Never work directly on main. This is not a preference,
+  it is the only path that works: main requires the `gate` status check and
+  enforce_admins is on, so a push carrying a fresh commit has no green check
+  yet and GitHub refuses it. That applies to the repo owner too, by design.
+  The local gate still runs before every commit; CI is the second opinion,
+  not a replacement for it.
 - venv/, __pycache__/, data/staged*/, data/*.db stay untracked, as does all
   runner output under eval/staged*/ and eval/v2/staged*/
 - Pin dependency versions; LangGraph moves fast
