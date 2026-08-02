@@ -22,14 +22,13 @@ from typing import TypedDict, Optional
 
 import pandas as pd
 from langgraph.graph import StateGraph, START, END
-from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import interrupt, Command
 
+from config import open_checkpointer, describe
 from extractor import extract
 from classifier import validate, classify
 
 ROOT = Path(__file__).parent
-LEDGER_DB = ROOT / "data" / "ledger.db"
 
 
 # ---------------- Typed state: the schema contract ----------------
@@ -169,16 +168,8 @@ def build_graph(checkpointer=None):
     return g.compile(checkpointer=checkpointer)
 
 
-def run_graph(incoming, staged, thread_id=None, auto_approve=None, checkpointer=None):
-    """Run a batch. Halts at the review gate; if auto_approve is provided
-    (e.g. for evals), resumes immediately with that decision."""
-    if checkpointer is None:
-        LEDGER_DB.parent.mkdir(parents=True, exist_ok=True)
-        import sqlite3
-        conn = sqlite3.connect(str(LEDGER_DB), check_same_thread=False)
-        checkpointer = SqliteSaver(conn)
+def _invoke(checkpointer, incoming, staged, thread_id, auto_approve):
     app = build_graph(checkpointer)
-    thread_id = thread_id or f"batch-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
     cfg = {"configurable": {"thread_id": thread_id}}
     result = app.invoke({"incoming_dir": str(incoming), "staged_dir": str(staged),
                          "boundary_margin": 0.05}, cfg)
@@ -187,7 +178,23 @@ def run_graph(incoming, staged, thread_id=None, auto_approve=None, checkpointer=
     return app, cfg, result
 
 
+def run_graph(incoming, staged, thread_id=None, auto_approve=None, checkpointer=None):
+    """Run a batch. Halts at the review gate; if auto_approve is provided
+    (e.g. for evals), resumes immediately with that decision.
+
+    The ledger backend comes from config (SQLite by default, Postgres when
+    INTAKE_CHECKPOINTER=postgres). Pass an explicit checkpointer to override,
+    which is what the demos do with their own throwaway ledgers.
+    """
+    thread_id = thread_id or f"batch-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+    if checkpointer is not None:
+        return _invoke(checkpointer, incoming, staged, thread_id, auto_approve)
+    with open_checkpointer() as ckpt:
+        return _invoke(ckpt, incoming, staged, thread_id, auto_approve)
+
+
 if __name__ == "__main__":
+    print(describe())
     app, cfg, result = run_graph(ROOT / "data" / "incoming", ROOT / "data" / "staged",
                                  auto_approve={"approved": True, "reviewer": "dev-run"})
     print("Summary:", json.dumps(result.get("staged_summary", {}), indent=2))

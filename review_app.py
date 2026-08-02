@@ -2,7 +2,8 @@
     streamlit run review_app.py
 
 This screen is the only path from staged to submitted. It reads directly from
-the LangGraph action ledger (the SQLite checkpointer), not from CSV side files.
+the LangGraph action ledger (the configured checkpointer, SQLite by default
+and Postgres in production), not from CSV side files.
 Each batch halts at the review gate via interrupt() and persists a checkpoint.
 Approving here resumes that exact thread, so the graph's submit node performs
 the write with the reviewer and timestamp attached. No re-investigation, and
@@ -14,19 +15,18 @@ mutation of what gets submitted: only clean records are submitted, flagged
 records stay staged for continued review.
 """
 import json
-import sqlite3
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
-from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
+from config import open_checkpointer, describe
 from graph import build_graph
 
 ROOT = Path(__file__).parent
-LEDGER_DB = ROOT / "data" / "ledger.db"
 OVERRIDES = ROOT / "data" / "staged" / "override_log.jsonl"
 
 TIERS = ["Small Standard", "Large Standard", "Heavy Standard",
@@ -38,11 +38,12 @@ REASON_CODES = ["measurement corrected at dock", "source data wrong",
 
 # ---------------- Ledger access (pure, no Streamlit) ----------------
 
-def open_ledger_app(db_path=LEDGER_DB):
-    """Bind a compiled graph to the persistent checkpointer. Returns the app
-    and the live connection so the caller controls its lifetime."""
-    conn = sqlite3.connect(str(db_path), check_same_thread=False)
-    return build_graph(SqliteSaver(conn)), conn
+def open_ledger_app():
+    """Bind a compiled graph to the configured checkpointer. Returns the app
+    and an ExitStack holding the connection open, so the caller controls its
+    lifetime; Streamlit keeps it for the life of the session."""
+    stack = ExitStack()
+    return build_graph(stack.enter_context(open_checkpointer())), stack
 
 
 def thread_ids(app):
@@ -89,7 +90,9 @@ def main():
                "screen. v1 runs at 100% review. Approving resumes the graph "
                "thread that raised the review interrupt.")
 
-    app, _conn = open_ledger_app()
+    st.caption(describe())
+
+    app, _ledger = open_ledger_app()
     reviews = pending_reviews(app)
 
     if not reviews:

@@ -16,6 +16,24 @@ python pipeline.py        # ingest -> dedupe -> extract -> validate -> classify 
 streamlit run review_app.py   # the human review gate
 ```
 
+### Ledger backend
+
+The action ledger (the LangGraph checkpointer) runs on SQLite by default, which
+is what dev, the demos and the eval harness use. Nothing needs configuring to
+work that way. Production can point it at Postgres instead, so the ledger
+outlives any one machine:
+
+```
+export INTAKE_CHECKPOINTER=postgres
+export INTAKE_POSTGRES_URL=postgresql://user:pass@host:5432/intake_ledger
+```
+
+Both backends implement the same checkpointer interface, so node-level stop,
+ledger reconstruction and the resumable review interrupt behave identically.
+`INTAKE_LEDGER_DB` overrides the SQLite path. An unrecognized backend name is
+an error rather than a silent fallback to SQLite, because a production run
+quietly writing its ledger to a local file is worse than a crash.
+
 ## What each file is
 
 | File | Pipeline stages | What it does |

@@ -29,6 +29,9 @@ client-specific logic ever.
 ## Architecture
 - graph.py: LangGraph orchestration, typed state = schema contract,
   checkpointer = action ledger (SQLite dev, Postgres prod, same interface)
+- config.py: backend selection for the ledger. INTAKE_CHECKPOINTER picks
+  sqlite (default) or postgres; open_checkpointer() is the only way any
+  module should acquire one
 - pipeline.py: legacy runner, kept for eval comparison
 - classifier.py / extractor.py: all decision logic, plain functions
 - eval_build.py / eval_harness.py: frozen eval set and ship gate
