@@ -29,6 +29,14 @@ from pathlib import Path
 ROOT = Path(__file__).parent
 DEFAULT_STORE = ROOT / "data" / "records.db"
 
+
+def default_store_path():
+    """Where the record store lives. INTAKE_RECORD_STORE overrides, which is
+    what lets the review app be exercised against a throwaway store instead of
+    whatever happens to be in data/."""
+    import os
+    return Path(os.environ.get("INTAKE_RECORD_STORE", str(DEFAULT_STORE)))
+
 STATUS_PROPOSED = "proposed"
 STATUS_APPROVED = "approved"
 STATUS_REJECTED = "rejected"
@@ -371,8 +379,10 @@ def init_schema(conn):
     return conn
 
 
-def open_store(path=DEFAULT_STORE):
+def open_store(path=None):
     """Open (creating if needed) the record store. Pass ':memory:' for tests."""
+    if path is None:
+        path = default_store_path()
     if path != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))

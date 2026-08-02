@@ -113,7 +113,7 @@ def view_flags_queue(conn):
             with st.expander(f"show all {card['bulk_count']}"):
                 st.dataframe(pd.DataFrame(card["bulk_members"])[
                     ["sku_id", "field", "current", "proposed", "source_file"]],
-                    use_container_width=True, height=240)
+                    width="stretch", height=240)
             reviewer = st.text_input("Reviewer name", key=f"gr{i}")
             reason = st.text_input("Reason (optional for within-tolerance)",
                                    key=f"gx{i}")
@@ -385,7 +385,7 @@ def view_approvals(conn):
     clean = df[df["review_status"] == "AUTO-OK PENDING APPROVAL"]
     st.dataframe(clean[["sku_id", "description", "tier", "velocity_band",
                         "handling_group", "confidence", "source_file"]],
-                 use_container_width=True, height=260)
+                 width="stretch", height=260)
     reviewer = st.text_input("Reviewer name (required to submit)")
     if st.button(f"Approve and submit {len(clean)} clean records", type="primary",
                  disabled=not reviewer):

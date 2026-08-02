@@ -9,6 +9,13 @@ langgraph-sdk==0.4.2
 # Review tolerance and output contract config are YAML, edited by hand.
 pyyaml==6.0.3
 
+# App and data dependencies. streamlit was previously unpinned, which is how a
+# widget parameter that had passed its removal date could work on one machine
+# and break the review UI on another.
+streamlit==1.60.0
+pandas==3.0.5
+openpyxl==3.1.5
+
 langgraph-checkpoint-postgres==3.1.1
 psycopg[binary]==3.3.4
 psycopg-pool==3.3.1

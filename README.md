@@ -10,7 +10,7 @@ Built on synthetic data. No client-specific logic anywhere.
 ## Run it
 
 ```
-pip install pandas openpyxl streamlit
+pip install -r requirements-langgraph.txt   # pinned; do not install unpinned
 python synth_data.py      # generates 4 messy source files (incl. one duplicate)
 python pipeline.py        # ingest -> dedupe -> extract -> validate -> classify -> stage
 streamlit run review_app.py   # the human review gate
