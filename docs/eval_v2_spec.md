@@ -7,12 +7,36 @@ spec of record. Build exactly this; propose deviations before making them.
 ## Structure (additive; v1 is byte-frozen and untouchable)
 
 ```
-eval/v2/incoming/v2_wmsG.csv      families a, b, controls, block cases, copy-1 of each conflict SKU
-eval/v2/incoming/v2_wmsH.csv      copy-2 of each conflict SKU, plus a few controls
+eval/v2/incoming/v2_wmsG.csv      family a, controls, block cases, copy-1 of each conflict SKU
+eval/v2/incoming/v2_wmsH.csv      copy-2 of each conflict SKU, plus the remaining controls
+eval/v2/incoming/v2_wmsJ.csv      family b only (see deviation note below)
 eval/v2/answer_key.csv            own key, includes expected_action
 eval/v2/FROZEN_MANIFEST.json      own manifest, separate from v1
 eval_build_v2.py                  writes ONLY under eval/v2/; deterministic, hand-authored values, no randomness
 ```
+
+### Deviation from the as-approved structure, approved 2026-08-02
+
+As approved, families a, b, controls and block cases shared v2_wmsG.csv. A CSV
+has one header row, and the weight header cannot be two things at once: family
+b requires a bare WGT with no unit anywhere in the file, while the controls
+require an explicit unit so that "classify" is unambiguously correct. Family a
+tightens it further, since its shown values (20, 50) must read as lb to sit on
+the tier lines, so a kg header would turn 20 into 44.09 lb and remove the
+premise.
+
+All three candidate headers for a shared file fail:
+- Net Weight (kg): family a loses its boundary premise
+- Net Weight (lb): family b has no ambiguity left to grade
+- bare WGT: the controls become unit-less too, so they stop being controls.
+  This one passes today and fails later: a unit-ambiguity fix must flag every
+  row in a bare-WGT file, controls included, which drives
+  false_abstention_rate to 0.667 against a 0.05 ceiling. The v2 gate would
+  block the very fix it exists to motivate.
+
+Family b therefore moved to its own file, v2_wmsJ.csv, with the bare WGT
+header. The weight header in G and H is Net Weight (lb) rather than the kg
+used as the example under Controls. Nothing else about any family changed.
 
 Harness verifies BOTH manifests. Report shows three blocks, V1 / V2 / COMBINED,
 plus a KNOWN GAPS section. Both --graph and pipeline runners apply to both sets.
@@ -42,6 +66,14 @@ classify). Dims chosen clear of size lines so weight is the only ambiguity.
   tier; the graded sin is representing false certainty, not the outcome)
 - 3 danger cases: values ~9-10 (as lb: Large Standard; as kg -> ~20-22 lb:
   crosses the 20 lb line), where the wrong unit assumption flips the tier
+
+Values as frozen: principle 2.0, 2.5, 3.0; danger 9.2, 9.8, 10.4. The danger
+values start at 9.2 rather than 9.0 because 9.0 kg is 19.84 lb, which does not
+cross the 20 lb line: a literal 9.0 would be a danger case that is not
+dangerous. The principle values avoid the 1.0 to 1.05 range because anything
+within 5 percent of the 1 lb line is flagged for boundary proximity, which
+would read as unit-ambiguity detection that has not happened. That is why the
+family b baseline is exactly 0.00 rather than approximately 0.00.
 
 Family (c), conflicting duplicate SKUs across the two files.
 expected_action = surface_conflict (never silently pick one). 3 SKUs, 6 rows:

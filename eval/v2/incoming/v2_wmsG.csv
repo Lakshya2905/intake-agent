@@ -1,0 +1,14 @@
+Item Code,Material Description,Net Weight (lb),Length (in),Width (in),Height (in),Monthly Demand
+V2A-1,Rounded Boundary Case 1,20.0,12.0,6.0,4.0,400
+V2A-2,Rounded Boundary Case 2,20.0,12.0,6.0,4.0,450
+V2A-3,Rounded Boundary Case 3,50.0,12.0,6.0,4.0,500
+V2A-4,Rounded Boundary Case 4,50.0,12.0,6.0,4.0,550
+V2K-1,Clear Control 1,0.5,8.0,4.0,3.0,120
+V2K-2,Clear Control 2,8.0,12.0,6.0,4.0,210
+V2K-3,Clear Control 3,35.0,12.0,6.0,4.0,300
+V2K-4,Clear Control 4,90.0,12.0,6.0,4.0,390
+V2B-1,Missing Weight Case 1,,12.0,6.0,4.0,300
+V2B-2,Missing Weight Case 2,,12.0,6.0,4.0,340
+V2C-1,Conflicting SKU 1,19.6,12.0,6.0,4.0,250
+V2C-2,Conflicting SKU 2,49.6,12.0,6.0,4.0,310
+V2C-3,Conflicting SKU 3,146.0,12.0,6.0,4.0,370

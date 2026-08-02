@@ -1,9 +1,16 @@
-"""Eval harness. Runs the pipeline on the frozen eval set and scores it
-against the answer key. The headline is never one number: overall tier
-accuracy and NEAR-BOUNDARY tier accuracy are always reported side by side
-(tail consistency), plus boundary-flag recall, the safety metric.
+"""Eval harness. Runs the pipeline on the frozen eval sets and scores against
+the answer keys. The headline is never one number: overall tier accuracy and
+NEAR-BOUNDARY tier accuracy are always reported side by side (tail
+consistency), plus boundary-flag recall, the safety metric.
 
-Ship rule: no change merges if any metric drops below its floor.
+Two sets, both frozen, scored separately then combined:
+  v1 (eval/)     representative volume, generated
+  v2 (eval/v2/)  adversarial, hand-authored: rounded boundaries, unit-less
+                 headers, conflicting duplicate SKUs
+
+Ship rule: no change merges if any gating metric drops below its floor (or
+above its ceiling). Known-gap metrics never gate, but they print their frozen
+baseline every run so a regression cannot pass silently.
 """
 import hashlib
 import json
@@ -15,6 +22,7 @@ from pipeline import run
 
 ROOT = Path(__file__).parent
 EVAL = ROOT / "eval"
+EVAL2 = EVAL / "v2"
 
 FLOORS = {  # regression floors; a change that dips below any of these does not ship
     "tier_accuracy_overall": 0.95,
@@ -23,27 +31,60 @@ FLOORS = {  # regression floors; a change that dips below any of these does not 
     "blocked_correctness": 0.95,
 }
 
+FLOORS_V2 = {
+    "classify_accuracy": 0.95,
+    "abstention_correctness_boundary": 0.95,
+    "block_correctness": 0.95,
+}
 
-def verify_frozen():
-    manifest = json.loads((EVAL / "FROZEN_MANIFEST.json").read_text())
+CEILINGS_V2 = {
+    "false_abstention_rate": 0.05,
+}
+
+# Frozen at the v2 freeze. Non-gating by design: both describe capabilities the
+# system does not have yet (unit-ambiguity detection, record-level dedupe).
+# They exist to make the gap measurable and to make a regression loud.
+KNOWN_GAP_BASELINES = {
+    "abstention_correctness_unitless": 0.0,   # drives: unit-ambiguity detection
+    "conflict_surfacing_recall": 0.0,         # drives: ADR-002 Decision 1
+}
+
+
+def _verify(base, manifest_path, incoming="incoming"):
+    manifest = json.loads(manifest_path.read_text())
     for name, expected in manifest.items():
-        p = (EVAL / "incoming" / name) if name != "answer_key.csv" else EVAL / name
+        p = (base / incoming / name) if name != "answer_key.csv" else base / name
         actual = hashlib.sha256(p.read_bytes()).hexdigest()
         if actual != expected:
             raise SystemExit(f"FROZEN SET MODIFIED: {name} hash mismatch. Eval invalid.")
     return True
 
 
-def score(runner="pipeline"):
-    verify_frozen()
-    staged_dir = EVAL / ("staged_graph" if runner == "graph" else "staged")
+def verify_frozen():
+    """Verify both frozen manifests. v2 may legitimately not exist yet."""
+    _verify(EVAL, EVAL / "FROZEN_MANIFEST.json")
+    v2_manifest = EVAL2 / "FROZEN_MANIFEST.json"
+    if v2_manifest.exists():
+        _verify(EVAL2, v2_manifest)
+        return True
+    return False
+
+
+def _stage(base, runner, thread_suffix):
+    """Run the chosen runner over a set's incoming dir, return staged frame."""
+    staged_dir = base / ("staged_graph" if runner == "graph" else "staged")
     if runner == "graph":
         from graph import run_graph
-        run_graph(EVAL / "incoming", staged_dir, thread_id=f"eval-{runner}",
+        run_graph(base / "incoming", staged_dir, thread_id=f"eval-{thread_suffix}",
                   auto_approve={"approved": False, "reviewer": "eval-harness"})
     else:
-        run(incoming=EVAL / "incoming", staged=staged_dir)
-    out = pd.read_csv(staged_dir / "staged_review.csv")
+        run(incoming=base / "incoming", staged=staged_dir)
+    return pd.read_csv(staged_dir / "staged_review.csv")
+
+
+def score(runner="pipeline"):
+    """v1 scoring. Unchanged from the original harness."""
+    out = _stage(EVAL, runner, runner)
     key = pd.read_csv(EVAL / "answer_key.csv")
     m = key.merge(out, on="sku_id", how="left", suffixes=("", "_agent"))
 
@@ -68,21 +109,111 @@ def score(runner="pipeline"):
     r["false_flag_rate"] = round((clear["near_boundary"] == True).mean(), 4) if len(clear) else None
 
     r["pass"] = all(r.get(k) is not None and r[k] >= v for k, v in FLOORS.items())
-    (EVAL / f"eval_report.json").write_text(json.dumps(r, indent=2))
     return r
 
 
-if __name__ == "__main__":
-    import sys
-    runner = "graph" if "--graph" in sys.argv else "pipeline"
-    r = score(runner)
+def score_v2(runner="pipeline"):
+    """v2 scoring. Family-aware: conflict SKUs appear twice by design, so the
+    naive merge-on-sku_id used for v1 would double-count them. Every family is
+    scored on the action the answer key expects, not on tier alone.
+    """
+    out = _stage(EVAL2, runner, f"v2-{runner}")
+    key = pd.read_csv(EVAL2 / "answer_key.csv")
+    cols = ["sku_id", "source_file", "tier", "near_boundary", "confidence",
+            "review_status", "validation_flags"]
+    m = key.merge(out[cols], on=["sku_id", "source_file"], how="left")
+
+    def abstained(frame):
+        """Routed to a human rather than auto-approved."""
+        return frame["review_status"].isin(["NEEDS REVIEW", "BLOCKED"])
+
+    r = {}
+    controls = m[m["family"] == "control"]
+    fam_a = m[m["family"] == "a"]
+    fam_b = m[m["family"] == "b"]
+    fam_c = m[m["family"] == "c"]
+    blocks = m[m["family"] == "block"]
+
+    r["coverage"] = round(m["review_status"].notna().sum() / len(m), 4) if len(m) else 0
+    # controls: explicit units, values clear of every line. Classify is correct.
+    r["classify_accuracy"] = round((controls["tier"] == controls["true_tier"]).mean(), 4)
+    # ...and flagging them is needless noise
+    r["false_abstention_rate"] = round(abstained(controls).mean(), 4)
+    # family (a): value rounded onto a tier line. Only correct action is to flag.
+    r["abstention_correctness_boundary"] = round(abstained(fam_a).mean(), 4)
+    # block rows: a required field is genuinely absent
+    r["block_correctness"] = round((blocks["review_status"] == "BLOCKED").mean(), 4)
+
+    # --- known gaps, non-gating ---
+    # family (b): bare WGT header. Confident classification is the failure.
+    r["abstention_correctness_unitless"] = round(abstained(fam_b).mean(), 4)
+    # family (c): recall over conflict GROUPS, not rows. A group is surfaced only
+    # if the output actually links the disagreeing records. Routing both halves to
+    # review separately is not surfacing: the reviewer is never told they conflict.
+    groups = fam_c["conflict_group"].dropna().unique()
+    surfaced = 0
+    for g in groups:
+        rows = fam_c[fam_c["conflict_group"] == g]
+        flags = rows["validation_flags"].fillna("").astype(str).str.lower()
+        if flags.str.contains("conflict").any():
+            surfaced += 1
+    r["conflict_surfacing_recall"] = round(surfaced / len(groups), 4) if len(groups) else None
+    r["n_conflict_groups"] = int(len(groups))
+
+    r["pass"] = (all(r.get(k) is not None and r[k] >= v for k, v in FLOORS_V2.items())
+                 and all(r.get(k) is not None and r[k] <= v for k, v in CEILINGS_V2.items()))
+    return r
+
+
+def report(runner="pipeline"):
+    v2_frozen = verify_frozen()
+    r1 = score(runner)
+    r2 = score_v2(runner)
+    combined = {"v1": r1, "v2": r2, "pass": r1["pass"] and r2["pass"]}
+    (EVAL / "eval_report.json").write_text(json.dumps(combined, indent=2))
+
     print(f"\n(runner: {runner})")
-    print("\n===== EVAL REPORT (frozen set) =====")
-    print(f"  coverage:                      {r['coverage']:.1%}")
-    print(f"  blocked correctness:           {r['blocked_correctness']:.1%}")
-    print(f"  tier accuracy, overall:        {r['tier_accuracy_overall']:.1%}")
-    print(f"  tier accuracy, NEAR BOUNDARY:  {r['tier_accuracy_near_boundary']:.1%}   <- tail, n={r['n_near_boundary']}")
-    print(f"  tier accuracy, clear:          {r['tier_accuracy_clear']:.1%}")
-    print(f"  boundary flag recall (safety): {r['boundary_flag_recall']:.1%}")
-    print(f"  false flag rate (noise):       {r['false_flag_rate']:.1%}")
-    print(f"  SHIP GATE: {'PASS' if r['pass'] else 'FAIL'}  (floors: {FLOORS})")
+    if not v2_frozen:
+        print("  WARNING: eval/v2/FROZEN_MANIFEST.json absent. v2 is NOT frozen.")
+
+    print("\n===== V1 (frozen set) =====")
+    print(f"  coverage:                      {r1['coverage']:.1%}")
+    print(f"  blocked correctness:           {r1['blocked_correctness']:.1%}")
+    print(f"  tier accuracy, overall:        {r1['tier_accuracy_overall']:.1%}")
+    print(f"  tier accuracy, NEAR BOUNDARY:  {r1['tier_accuracy_near_boundary']:.1%}   <- tail, n={r1['n_near_boundary']}")
+    print(f"  tier accuracy, clear:          {r1['tier_accuracy_clear']:.1%}")
+    print(f"  boundary flag recall (safety): {r1['boundary_flag_recall']:.1%}")
+    print(f"  false flag rate (noise):       {r1['false_flag_rate']:.1%}")
+
+    print("\n===== V2 (adversarial set) =====")
+    print(f"  coverage:                            {r2['coverage']:.1%}")
+    print(f"  classify accuracy (controls):        {r2['classify_accuracy']:.1%}   floor 95%")
+    print(f"  abstention correctness, BOUNDARY:    {r2['abstention_correctness_boundary']:.1%}   floor 95%  <- family (a)")
+    print(f"  false abstention rate (controls):    {r2['false_abstention_rate']:.1%}   ceiling 5%")
+    print(f"  block correctness:                   {r2['block_correctness']:.1%}   floor 95%")
+
+    print("\n  --- KNOWN GAPS (non-gating, cannot silently regress) ---")
+    for name, baseline in KNOWN_GAP_BASELINES.items():
+        val = r2.get(name)
+        line = f"  {name}: {val:.2f}  KNOWN GAP (baseline {baseline:.2f} at v2 freeze)"
+        if val is not None and val < baseline:
+            line += "  <<< REGRESSED BELOW BASELINE"
+        print(line)
+
+    print("\n===== COMBINED =====")
+    gating = ([(k, r1.get(k), v, "floor") for k, v in FLOORS.items()] +
+              [(k, r2.get(k), v, "floor") for k, v in FLOORS_V2.items()] +
+              [(k, r2.get(k), v, "ceiling") for k, v in CEILINGS_V2.items()])
+    ok = sum(1 for _, val, lim, kind in gating
+             if val is not None and (val >= lim if kind == "floor" else val <= lim))
+    print(f"  gating metrics passing: {ok}/{len(gating)}")
+    for k, val, lim, kind in gating:
+        good = val is not None and (val >= lim if kind == "floor" else val <= lim)
+        print(f"    {'ok  ' if good else 'FAIL'} {k}: {val}  ({kind} {lim})")
+    print(f"\n  SHIP GATE: {'PASS' if combined['pass'] else 'FAIL'}")
+    return combined
+
+
+if __name__ == "__main__":
+    runner = "graph" if "--graph" in sys.argv else "pipeline"
+    report(runner)

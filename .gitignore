@@ -2,3 +2,5 @@ venv/
 __pycache__/
 data/staged*/
 data/*.db
+eval/staged/
+eval/v2/staged*/

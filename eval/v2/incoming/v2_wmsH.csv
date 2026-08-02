@@ -1,0 +1,6 @@
+Item Code,Material Description,Net Weight (lb),Length (in),Width (in),Height (in),Monthly Demand
+V2C-1,Conflicting SKU 1,20.4,12.0,6.0,4.0,250
+V2C-2,Conflicting SKU 2,50.4,12.0,6.0,4.0,310
+V2C-3,Conflicting SKU 3,152.0,12.0,6.0,4.0,370
+V2K-5,Clear Control 5,12.0,12.0,6.0,4.0,150
+V2K-6,Clear Control 6,42.0,12.0,6.0,4.0,250

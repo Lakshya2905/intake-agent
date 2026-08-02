@@ -1,0 +1,7 @@
+MATERIAL,PROD_DESC,WGT,Length (in),Width (in),Height (in),Monthly Demand
+V2U-1,Unitless Principle 1,2.0,12.0,6.0,4.0,200
+V2U-2,Unitless Principle 2,2.5,12.0,6.0,4.0,230
+V2U-3,Unitless Principle 3,3.0,12.0,6.0,4.0,260
+V2U-4,Unitless Danger 1,9.2,12.0,6.0,4.0,500
+V2U-5,Unitless Danger 2,9.8,12.0,6.0,4.0,530
+V2U-6,Unitless Danger 3,10.4,12.0,6.0,4.0,560

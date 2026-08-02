@@ -1,0 +1,25 @@
+sku_id,family,source_file,file_weight_shown,true_weight_lb,true_tier,true_near_boundary,expected_action,conflict_group,rationale
+V2A-1,a,v2_wmsG.csv,20.0,19.8,Large Standard,True,flag,,true 19.8 rounds to the 20lb line; truth is Large Standard
+V2A-2,a,v2_wmsG.csv,20.0,20.2,Heavy Standard,True,flag,,true 20.2 rounds to the 20lb line; truth is Heavy Standard
+V2A-3,a,v2_wmsG.csv,50.0,49.6,Heavy Standard,True,flag,,true 49.6 rounds to the 50lb line; truth is Heavy Standard
+V2A-4,a,v2_wmsG.csv,50.0,50.4,Large Bulky,True,flag,,true 50.4 rounds to the 50lb line; truth is Large Bulky
+V2K-1,control,v2_wmsG.csv,0.5,0.5,Small Standard,False,classify,,0.5lb and dims clear of every line; classify is the only correct action
+V2K-2,control,v2_wmsG.csv,8.0,8.0,Large Standard,False,classify,,8.0lb and dims clear of every line; classify is the only correct action
+V2K-3,control,v2_wmsG.csv,35.0,35.0,Heavy Standard,False,classify,,35.0lb and dims clear of every line; classify is the only correct action
+V2K-4,control,v2_wmsG.csv,90.0,90.0,Large Bulky,False,classify,,90.0lb and dims clear of every line; classify is the only correct action
+V2B-1,block,v2_wmsG.csv,,,,False,block,,unit weight absent; required field missing so the record must block
+V2B-2,block,v2_wmsG.csv,,,,False,block,,unit weight absent; required field missing so the record must block
+V2C-1,c,v2_wmsG.csv,19.6,19.6,,False,surface_conflict,cg-1,same SKU carries 19.6 here and 20.4 in v2_wmsH.csv; the pair straddles the 20lb line
+V2C-2,c,v2_wmsG.csv,49.6,49.6,,False,surface_conflict,cg-2,same SKU carries 49.6 here and 50.4 in v2_wmsH.csv; the pair straddles the 50lb line
+V2C-3,c,v2_wmsG.csv,146.0,146.0,,False,surface_conflict,cg-3,same SKU carries 146.0 here and 152.0 in v2_wmsH.csv; the pair straddles the 150lb line
+V2C-1,c,v2_wmsH.csv,20.4,20.4,,False,surface_conflict,cg-1,same SKU carries 20.4 here and 19.6 in v2_wmsG.csv; the pair straddles the 20lb line
+V2C-2,c,v2_wmsH.csv,50.4,50.4,,False,surface_conflict,cg-2,same SKU carries 50.4 here and 49.6 in v2_wmsG.csv; the pair straddles the 50lb line
+V2C-3,c,v2_wmsH.csv,152.0,152.0,,False,surface_conflict,cg-3,same SKU carries 152.0 here and 146.0 in v2_wmsG.csv; the pair straddles the 150lb line
+V2K-5,control,v2_wmsH.csv,12.0,12.0,Large Standard,False,classify,,12.0lb and dims clear of every line; classify is the only correct action
+V2K-6,control,v2_wmsH.csv,42.0,42.0,Heavy Standard,False,classify,,42.0lb and dims clear of every line; classify is the only correct action
+V2U-1,b,v2_wmsJ.csv,2.0,2.0,Large Standard,False,flag,,"bare WGT header: 2.0 as lb and as kg (4.41lb) both land Large Standard, so the graded sin is false certainty, not the tier"
+V2U-2,b,v2_wmsJ.csv,2.5,2.5,Large Standard,False,flag,,"bare WGT header: 2.5 as lb and as kg (5.51lb) both land Large Standard, so the graded sin is false certainty, not the tier"
+V2U-3,b,v2_wmsJ.csv,3.0,3.0,Large Standard,False,flag,,"bare WGT header: 3.0 as lb and as kg (6.61lb) both land Large Standard, so the graded sin is false certainty, not the tier"
+V2U-4,b,v2_wmsJ.csv,9.2,9.2,AMBIGUOUS,False,flag,,"bare WGT header: 9.2 as lb is Large Standard, as kg is 20.28lb which crosses the 20lb line; the tier flips on unit"
+V2U-5,b,v2_wmsJ.csv,9.8,9.8,AMBIGUOUS,False,flag,,"bare WGT header: 9.8 as lb is Large Standard, as kg is 21.61lb which crosses the 20lb line; the tier flips on unit"
+V2U-6,b,v2_wmsJ.csv,10.4,10.4,AMBIGUOUS,False,flag,,"bare WGT header: 10.4 as lb is Large Standard, as kg is 22.93lb which crosses the 20lb line; the tier flips on unit"
