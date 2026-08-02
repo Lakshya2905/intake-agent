@@ -1,0 +1,75 @@
+# Output contract: the demand agent, a consumer inside this multi-agent system.
+#
+# This file is also the WORKING DRAFT OF AGENT TWO'S INPUT INTERFACE. What the
+# demand agent reads is defined here, in config, before that agent exists. It
+# can therefore be designed against this contract without touching intake
+# internals, which is the point of ADR-002 Decision 3.
+#
+# Config, not code. Format handling covers numeric precision, date rendering
+# and unit label presentation only; anything more is a contract_schema_version
+# bump. A unit label is a label and never converts.
+#
+# Generic and synthetic throughout: no client vocabulary, no client fields.
+
+target: demand_agent
+contract_schema_version: 1
+description: >
+  Per-SKU input for the demand agent. It forecasts on throughput, so SKU and
+  monthly outbound volume are the only required fields. Everything else is
+  offered when intake has it and emitted as an empty column when it does not,
+  so the agent sees a stable column set either way.
+
+fields:
+  # ---- required: without these the agent cannot forecast at all ----
+  - target_field: sku_id
+    source_field: sku_id
+    required: true
+    format: {type: string}
+
+  - target_field: monthly_outbound
+    source_field: monthly_outbound
+    required: true
+    format: {type: number, precision: 0}
+
+  # ---- optional: useful context, never blocking ----
+  - target_field: description
+    source_field: description
+    required: false
+    format: {type: string}
+
+  # velocity_band and handling_group are computed during classification, which
+  # happens after the merge node writes observations, so the store does not
+  # carry them yet. Optional and unmapped means the column is emitted empty:
+  # the agent gets a stable schema now and real values once the pipeline
+  # records post-classification fields.
+  - target_field: velocity_band
+    source_field: velocity_band
+    required: false
+    format: {type: string}
+
+  - target_field: handling_group
+    source_field: handling_group
+    required: false
+    format: {type: string}
+
+  # ---- confidence and provenance: uncertainty travels with the value ----
+  # ADR-002 Decision 3: a consumer receives the uncertainty along with the
+  # value, always. min_confidence is the weakest header-mapping confidence
+  # among the fields that built this record, so a record is never presented as
+  # more trustworthy than its shakiest mapped field.
+  - target_field: min_confidence
+    source_field: min_confidence
+    required: false
+    format: {type: number, precision: 2}
+
+  - target_field: effective_at
+    source_field: effective_at
+    required: false
+    format: {type: date, pattern: "%Y-%m-%d"}
+
+  # declared, declared_inferred_convention, or assumed_mtime. The agent can
+  # tell a stated data date from one we inferred from a file timestamp.
+  - target_field: effective_at_basis
+    source_field: effective_at_source
+    required: false
+    format: {type: string}

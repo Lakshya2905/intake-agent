@@ -21,13 +21,19 @@ FULL = {"sku_id": "S1", "description": "Atlas Rotor 7", "unit_weight_lb": 19.6,
 
 class ContractLoadingTest(unittest.TestCase):
     def test_the_real_contract_loads(self):
-        contract = oc.load_contract("warehouse_pricing_calculator")
-        self.assertEqual(contract["target"], "warehouse_pricing_calculator")
+        contract = oc.load_contract("demand_agent")
+        self.assertEqual(contract["target"], "demand_agent")
         self.assertEqual(contract["contract_schema_version"], 1)
+
+    def test_only_sku_and_throughput_are_required(self):
+        contract = oc.load_contract("demand_agent")
+        required = [f["source_field"] for f in contract["fields"]
+                    if f.get("required")]
+        self.assertEqual(sorted(required), ["monthly_outbound", "sku_id"])
 
     def test_fixtures_are_not_deployable_targets(self):
         targets = oc.list_targets()
-        self.assertIn("warehouse_pricing_calculator", targets)
+        self.assertIn("demand_agent", targets)
         self.assertNotIn("broken_missing_required", targets)
 
     def test_the_broken_fixture_still_loads_when_asked_for_by_path(self):
@@ -75,7 +81,7 @@ class FormattingTest(unittest.TestCase):
 class RenderTest(unittest.TestCase):
     def setUp(self):
         self.conn = rs.open_store(":memory:")
-        self.contract = oc.load_contract("warehouse_pricing_calculator")
+        self.contract = oc.load_contract("demand_agent")
 
     def tearDown(self):
         self.conn.close()
@@ -93,18 +99,32 @@ class RenderTest(unittest.TestCase):
         row = result.rows[0]
         self.assertEqual([f["target_field"] for f in self.contract["fields"]],
                          list(row))
-        self.assertEqual(row["SKU"], "S1")
-        self.assertEqual(row["Weight"], "19.60 lb")
-        self.assertEqual(row["Monthly Units"], "420")
-        self.assertEqual(row["Data As Of"], "2026-03-01")
+        self.assertEqual(row["sku_id"], "S1")
+        self.assertEqual(row["monthly_outbound"], "420")
+        self.assertEqual(row["effective_at"], "2026-03-01")
 
     def test_unmapped_optional_field_emits_the_column_empty(self):
-        record = dict(FULL)
-        record.pop("units_per_case")
-        self.seed(record)
+        """velocity_band and handling_group are computed after the merge node,
+        so the store does not carry them. The agent still gets the columns."""
+        self.seed()
         row = oc.render_for_submit(self.conn, self.contract).rows[0]
-        self.assertIn("Units Per Case", row, "the column must still exist")
-        self.assertEqual(row["Units Per Case"], oc.EMPTY)
+        for absent in ("velocity_band", "handling_group"):
+            self.assertIn(absent, row, "the column must still exist")
+            self.assertEqual(row[absent], oc.EMPTY)
+
+    def test_uncertainty_travels_with_the_value(self):
+        rs.record_batch(
+            self.conn, [FULL], "b1", EFF,
+            {"vendorD.csv": {"field_columns": {"monthly_outbound": "VOL",
+                                               "description": "DESC"},
+                             "field_confidence": {"monthly_outbound": 0.91,
+                                                  "description": 0.62}}})
+        for row in self.conn.execute("SELECT id FROM observations"):
+            rs.approve_change(self.conn, row["id"], "jordan")
+        row = oc.render_for_submit(self.conn, self.contract).rows[0]
+        self.assertEqual(row["min_confidence"], "0.62",
+                         "the weakest mapped field sets the record's ceiling")
+        self.assertEqual(row["effective_at_basis"], rs.DECLARED)
 
     def test_required_field_with_no_value_blocks(self):
         """The broken fixture earning its keep: unit_cost has no source."""
@@ -135,7 +155,7 @@ class RenderTest(unittest.TestCase):
 class DryRunTest(unittest.TestCase):
     def setUp(self):
         self.conn = rs.open_store(":memory:")
-        self.contract = oc.load_contract("warehouse_pricing_calculator")
+        self.contract = oc.load_contract("demand_agent")
         rs.record_batch(self.conn, [FULL], "b1", EFF)   # nothing approved
 
     def tearDown(self):
@@ -145,7 +165,7 @@ class DryRunTest(unittest.TestCase):
         result = oc.render_preview(self.conn, self.contract)
         self.assertEqual(result.mode, "DRY RUN")
         self.assertEqual(len(result.rows), 1)
-        self.assertEqual(result.rows[0]["Weight"], "19.60 lb")
+        self.assertEqual(result.rows[0]["monthly_outbound"], "420")
 
     def test_submit_render_of_the_same_data_is_empty(self):
         self.assertEqual(oc.render_for_submit(self.conn, self.contract).rows, [],
@@ -171,7 +191,7 @@ class DryRunTest(unittest.TestCase):
 class SubmitGuardTest(unittest.TestCase):
     def setUp(self):
         self.conn = rs.open_store(":memory:")
-        self.contract = oc.load_contract("warehouse_pricing_calculator")
+        self.contract = oc.load_contract("demand_agent")
 
     def tearDown(self):
         self.conn.close()
@@ -187,8 +207,8 @@ class SubmitGuardTest(unittest.TestCase):
     def test_a_row_that_does_not_trace_to_an_approved_record_is_refused(self):
         """Second guard: even a genuine ApprovedRender is re-verified, so a
         hand-assembled or stale one cannot smuggle a value through."""
-        forged = oc.ApprovedRender("warehouse_pricing_calculator", 1,
-                                   [{"SKU": "GHOST-1"}], [])
+        forged = oc.ApprovedRender("demand_agent", 1,
+                                   [{"sku_id": "GHOST-1"}], [])
         with self.assertRaises(ValueError) as ctx:
             oc.submission_payload(forged, self.conn, self.contract)
         self.assertIn("do not trace to an approved current record",

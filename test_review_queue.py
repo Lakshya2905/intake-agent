@@ -568,6 +568,39 @@ class AttributionTest(unittest.TestCase):
         self.assertEqual(entry["approved_by"], "jordan")
         self.assertNotIn("jordan", entry["origin"])
 
+    def test_propose_by_A_approve_by_B_attributes_both_correctly(self):
+        """The case the single write path had to survive: one person asserts,
+        a different person approves, and neither is reported as the other."""
+        oid = rs.record_observation(
+            self.conn, "S9", rs.TIER_FIELD, "Large Bulky", "review_app", "b1",
+            effective_at=JUN, effective_at_source=rs.DECLARED,
+            kind=rs.KIND_HUMAN, basis={"unit_weight_lb": 55.0},
+            declared_by="alice")
+        rs.approve_change(self.conn, oid, "bob", "customer confirmed spec")
+
+        entry = rq.attributed_history(self.conn, "S9", rs.TIER_FIELD)[0]
+        self.assertEqual(entry["declared_by"], "alice")
+        self.assertEqual(entry["approved_by"], "bob")
+        self.assertIn("declared by alice", entry["origin"])
+        self.assertIn("bob", entry["decision"])
+        self.assertNotIn("bob", entry["origin"])
+        self.assertNotIn("alice", entry["decision"])
+
+    def test_both_people_find_the_entry_through_the_person_filter(self):
+        oid = rs.record_observation(
+            self.conn, "S9", rs.TIER_FIELD, "Large Bulky", "review_app", "b1",
+            effective_at=JUN, effective_at_source=rs.DECLARED,
+            kind=rs.KIND_HUMAN, basis={"unit_weight_lb": 55.0},
+            declared_by="alice")
+        rs.approve_change(self.conn, oid, "bob", "customer confirmed spec")
+        # bob decided on it, so the decision filter finds it
+        self.assertEqual([e["id"] for e in
+                          rq.attributed_entries(self.conn, person="bob")], [oid])
+        # alice authored it, which is a different question with its own answer
+        authored = [e for e in rq.attributed_entries(self.conn)
+                    if e.get("declared_by") == "alice"]
+        self.assertEqual([e["id"] for e in authored], [oid])
+
     def test_a_human_observation_must_name_its_author(self):
         with self.assertRaises(ValueError):
             rs.record_observation(

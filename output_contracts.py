@@ -119,14 +119,32 @@ def proposed_records(conn, sku_id=None):
 
 
 def _pivot(rows):
+    """Fold per-field rows into one map per SKU, carrying uncertainty with it.
+
+    Two derived fields travel alongside the values, because ADR-002 Decision 3
+    says a consumer receives the uncertainty along with the value:
+
+    min_confidence  the WEAKEST header-mapping confidence among the fields
+                    that built this record. A record is never presented as
+                    more trustworthy than its shakiest mapped field.
+    effective_at    the newest data date among contributing fields, with
+                    effective_at_source recording how that date was arrived at.
+    """
     out = {}
     for row in rows:
         sku = out.setdefault(row["sku_id"], {"sku_id": row["sku_id"]})
         sku[row["field"]] = row["value"]
-        # the newest data date across contributing fields dates the record
+
         current = sku.get("effective_at")
         if current is None or row["effective_at"] > current:
             sku["effective_at"] = row["effective_at"]
+            sku["effective_at_source"] = row["effective_at_source"]
+
+        confidence = row["confidence"] if "confidence" in row.keys() else None
+        if confidence is not None:
+            worst = sku.get("min_confidence")
+            sku["min_confidence"] = (confidence if worst is None
+                                     else min(worst, confidence))
     return out
 
 

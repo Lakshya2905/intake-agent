@@ -369,11 +369,27 @@ hand-assembled or stale ApprovedRender would otherwise satisfy the type check
 alone. A contract with no sku_id field is refused outright, since its rows
 could not be traced at all.
 
-FIRST CUT. One real contract,
-config/output_contracts/warehouse_pricing_calculator.yaml, shaped like a
-warehouse pricing calculator's intake: weight, the three dimensions, monthly
-throughput and a data date are required; description, units per case, storage
-class and hazmat are optional. One deliberately broken fixture,
+FIRST CUT. One real contract, config/output_contracts/demand_agent.yaml, a
+consumer inside this multi-agent system. It requires sku_id and
+monthly_outbound only, and optionally maps description, velocity_band,
+handling_group, min_confidence, effective_at and effective_at_source.
+Generic and synthetic throughout, with no client vocabulary.
+
+THIS CONTRACT IS ALSO THE WORKING DRAFT OF AGENT TWO'S INPUT INTERFACE. What
+the demand agent reads is defined here, in config, before that agent exists,
+so it can be designed against the contract without touching intake internals.
+That is ADR-002 Decision 3 made concrete: choosing the second agent becomes a
+product decision rather than an architecture blocker.
+
+velocity_band and handling_group are computed during classification, which
+runs after the merge node writes observations, so the store does not carry
+them yet. They stay in the contract as optional and currently unmapped, which
+means the agent gets a stable column set now and real values once the
+pipeline records post-classification fields. min_confidence is the WEAKEST
+header-mapping confidence among the fields that built a record, so a record is
+never presented as more trustworthy than its shakiest mapped field, and
+effective_at_source lets the agent tell a stated data date from one inferred
+off a file timestamp. One deliberately broken fixture,
 config/output_contracts/fixtures/broken_missing_required.yaml, requires
 unit_cost, which no adapter produces, so every record blocks. Fixtures live
 in their own directory and target discovery does not scan it, so the broken
