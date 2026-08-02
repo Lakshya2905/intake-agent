@@ -146,6 +146,49 @@ training signal.
 - No new path allows any record mutation without an approval event attached.
 - The eval harness continues to pass on both runners at every commit.
 
+## Output Contracts (build-after-slice-3, submit-side)
+
+Not part of slice 1. This is submit-side work and gets built after slice 3.
+Recorded here so the store and the submitter are designed with it in view.
+
+The user specifies target output fields in a per-target config. Each entry
+carries:
+- target field name, as the destination system expects it
+- source canonical field it draws from
+- required flag
+- format
+
+The submitter renders approved current records through the contract. Records
+are not reshaped anywhere earlier in the graph: intake keeps its canonical
+schema, and the contract is applied at the boundary where output is produced.
+
+Rules:
+- Missing required output fields BLOCK, with needs-follow-up. The batch does
+  not go out partially rendered and the gap is named.
+- Contracts are config, not code. Adding or changing a target must not
+  require a code change or a redeploy.
+- No value is ever invented for an unmapped field. Nothing is defaulted,
+  inferred, or backfilled to satisfy a contract. An absent value stays absent
+  and, if required, blocks.
+
+Relationship to ADR-002 Decision 3: consumer contracts describe what a
+downstream AGENT requires and drive per-batch coverage reporting. Output
+contracts describe how a record is RENDERED for a target. They are adjacent
+and may share config shape, but they are separate mechanisms and should not
+be collapsed into one without a decision saying so.
+
+To settle before build, currently undetermined:
+- what "format" covers: date rendering, numeric precision, unit presentation,
+  string casing, or all of these
+- where contract config lives and in what file format
+- whether needs-follow-up is a new status alongside the existing BLOCKED
+  vocabulary, or a reason attached to a block
+- whether an unmapped optional field is omitted from the output entirely or
+  emitted empty. These differ for the receiving system and the choice is not
+  implied by "never invent a value"
+- slice numbering: slices 2 and 3 are referenced but not yet defined in this
+  document
+
 ## Out of scope for this build
 
 - Unit-ambiguity detection (eval v2 family b): separate future work, its own
@@ -154,3 +197,4 @@ training signal.
 - New adapters, consumer contract registration, Postgres record store.
   SQLite now; the store sits behind plain functions so the backend can
   change later without touching policy.
+- Output contracts. Specified above, built after slice 3 on the submit side.
