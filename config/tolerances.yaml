@@ -1,0 +1,57 @@
+# Review tolerance and severity configuration.
+#
+# Config, not code: recalibrating review volume must not need a code change.
+# The version below is recorded on every event approved under it, so a past
+# bulk approval can be read back against the rule that justified it.
+#
+# Tolerance controls BULK-APPROVABILITY ONLY. A change inside tolerance may be
+# approved as part of a group. It is never applied automatically, and no
+# severity here bypasses the human gate.
+
+version: 1
+
+tolerance:
+  # A physical change is within tolerance when it is inside the relative bound
+  # OR the absolute bound, whichever is larger. The absolute bound is what
+  # keeps small values from being flagged for rounding noise.
+  relative: 0.02
+  absolute:
+    unit_weight_lb: 0.1
+    unit_length_in: 0.1
+    unit_width_in: 0.1
+    unit_height_in: 0.1
+    case_weight_lb: 0.1
+    default: 0.1
+
+# Field classes drive severity. A field in no class is treated as unclassified
+# and reviewed individually: the safe default is more review, not less.
+field_classes:
+  physical:
+    - unit_weight_lb
+    - unit_length_in
+    - unit_width_in
+    - unit_height_in
+    - case_weight_lb
+  # DORMANT BY DESIGN. The canonical schema has no monetary field yet, so this
+  # list is empty. The rule itself is live and covered by a keep-alive test:
+  # adding a field name here is the only step needed to activate zero-tolerance
+  # individual review for it. Do not delete the class because it is empty.
+  monetary: []
+  volume:
+    - monthly_outbound
+    - units_per_case
+    - cases_per_pallet
+  descriptive:
+    - description
+    - temp_requirement
+    - hazmat_flag
+    - storage_sqft
+
+# tolerance  = within tolerance is LOW and bulk-approvable, outside is INDIVIDUAL
+# individual = always INDIVIDUAL, never bulk-approvable, no tolerance applies
+severity_by_class:
+  physical: tolerance
+  monetary: individual
+  volume: individual
+  descriptive: individual
+  unclassified: individual

@@ -1,0 +1,341 @@
+"""Tests for severity classification, the review queue, approval acts and the
+derived override log. stdlib unittest; runs inside the eval harness.
+
+The load-bearing one is test_clean_refresh_is_one_card_and_one_act: an 800
+field clean refresh has to arrive as a single group card and be approvable as
+a single logged act, or the dashboard is unusable at real volume.
+"""
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+import record_store as rs
+import review_queue as rq
+import severity
+
+MAR = "2026-03-01T00:00:00+00:00"
+JUN = "2026-06-01T00:00:00+00:00"
+EFF = {"jan.csv": (MAR, rs.DECLARED), "jul.csv": (JUN, rs.DECLARED)}
+
+
+class SeverityTest(unittest.TestCase):
+    def setUp(self):
+        self.cfg = severity.load_config()
+
+    def test_physical_within_tolerance_is_bulk_approvable(self):
+        v = severity.classify_change("unit_weight_lb", 100.0, 101.0, self.cfg)
+        self.assertEqual(v["severity"], severity.LOW)
+        self.assertTrue(v["bulk_approvable"])
+
+    def test_physical_outside_tolerance_is_individual(self):
+        v = severity.classify_change("unit_weight_lb", 100.0, 120.0, self.cfg)
+        self.assertEqual(v["severity"], severity.INDIVIDUAL)
+        self.assertIn("outside_tolerance", v["reasons"])
+
+    def test_absolute_bound_protects_small_values(self):
+        # 0.05 lb on a 1 lb item is 5 percent, over the relative bound, but
+        # inside the 0.1 lb absolute bound. Larger of the two wins.
+        self.assertTrue(severity.within_tolerance("unit_weight_lb", 1.0, 1.05,
+                                                  self.cfg))
+
+    def test_tier_flip_forces_individual_even_inside_tolerance(self):
+        v = severity.classify_change("unit_weight_lb", 19.9, 20.05, self.cfg,
+                                     tier_changed=True)
+        self.assertEqual(v["severity"], severity.INDIVIDUAL)
+        self.assertIn("tier_flip", v["reasons"])
+
+    def test_unmeasurable_delta_is_not_a_small_delta(self):
+        self.assertFalse(severity.within_tolerance("unit_weight_lb", None, 1.0,
+                                                   self.cfg))
+        self.assertFalse(severity.within_tolerance("unit_weight_lb", "n/a", 1.0,
+                                                   self.cfg))
+
+    def test_unclassified_fields_default_to_individual(self):
+        v = severity.classify_change("some_new_field", 1, 2, self.cfg)
+        self.assertEqual(v["severity"], severity.INDIVIDUAL)
+        self.assertEqual(v["field_class"], severity.UNCLASSIFIED)
+
+    def test_config_version_travels_with_the_verdict(self):
+        v = severity.classify_change("unit_weight_lb", 100.0, 101.0, self.cfg)
+        self.assertEqual(v["tolerance_config_version"],
+                         severity.config_version(self.cfg))
+
+
+class DormantMonetaryRuleTest(unittest.TestCase):
+    """Keep-alive for a rule with no members yet.
+
+    The canonical schema has no monetary field, so the shipped config's
+    monetary class is empty. The rule is exercised against a synthetic config
+    so it cannot rot while dormant: adding a field name to the class is the
+    only step needed to activate it.
+    """
+
+    SYNTHETIC = {
+        "version": 99,
+        "tolerance": {"relative": 0.5, "absolute": {"default": 1000.0}},
+        "field_classes": {"physical": ["unit_weight_lb"],
+                          "monetary": ["unit_cost"]},
+        "severity_by_class": {"physical": "tolerance", "monetary": "individual",
+                              "unclassified": "individual"},
+    }
+
+    def test_shipped_config_keeps_the_class_present_and_empty(self):
+        cfg = severity.load_config()
+        classes = cfg["field_classes"]
+        self.assertIn("monetary", classes,
+                      "the monetary class must not be deleted while dormant")
+        self.assertEqual(classes["monetary"], [],
+                         "a monetary field appeared: activate the rule and "
+                         "update this keep-alive test deliberately")
+
+    def test_monetary_is_individual_at_any_size(self):
+        # tolerance in the synthetic config is absurdly wide on purpose: even
+        # so, a monetary change must never become bulk-approvable
+        v = severity.classify_change("unit_cost", 10.00, 10.01, self.SYNTHETIC)
+        self.assertEqual(v["severity"], severity.INDIVIDUAL)
+        self.assertFalse(v["bulk_approvable"])
+        self.assertIn("monetary_zero_tolerance", v["reasons"])
+
+    def test_the_same_delta_on_a_physical_field_would_bulk_approve(self):
+        v = severity.classify_change("unit_weight_lb", 10.00, 10.01,
+                                     self.SYNTHETIC)
+        self.assertTrue(v["bulk_approvable"],
+                        "control: the wide tolerance really is wide, so the "
+                        "monetary result above comes from the class rule")
+
+    def test_monetary_never_enters_the_bulk_group(self):
+        changes = [{"field": "unit_cost", "current": 10.0, "proposed": 10.01,
+                    "sku_id": "S1"},
+                   {"field": "unit_weight_lb", "current": 10.0,
+                    "proposed": 10.01, "sku_id": "S1"}]
+        split = severity.group_for_review(changes, self.SYNTHETIC)
+        self.assertEqual([e["field"] for e in split["bulk"]], ["unit_weight_lb"])
+        self.assertEqual([e["field"] for e in split["individual"]], ["unit_cost"])
+
+
+class QueueTest(unittest.TestCase):
+    def setUp(self):
+        self.conn = rs.open_store(":memory:")
+
+    def tearDown(self):
+        self.conn.close()
+
+    def seed(self, sku, value, source="jan.csv", batch="b1"):
+        return rs.record_batch(
+            self.conn, [{"sku_id": sku, "unit_weight_lb": value,
+                         "source_file": source}], batch, EFF)
+
+    def approved(self, sku, value, source="jan.csv", batch="b1"):
+        self.seed(sku, value, source, batch)
+        oid = self.conn.execute(
+            "SELECT id FROM observations WHERE sku_id=? ORDER BY id DESC LIMIT 1",
+            (sku,)).fetchone()["id"]
+        rs.approve_change(self.conn, oid, "seed-reviewer")
+        return oid
+
+    def test_a_first_time_observation_is_not_a_proposed_change(self):
+        self.seed("S1", 100.0)
+        self.assertEqual(rq.proposed_changes(self.conn), [])
+
+    def test_a_change_to_an_approved_field_is_a_proposed_change(self):
+        self.approved("S1", 100.0)
+        self.seed("S1", 101.0, "jul.csv", "b2")
+        changes = rq.proposed_changes(self.conn)
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(changes[0]["current_value"], "100.0")
+        self.assertEqual(changes[0]["value"], "101.0")
+
+    def test_clean_refresh_is_one_card_and_one_act(self):
+        """800 within-tolerance changes: one group card, one logged act."""
+        for i in range(800):
+            self.approved(f"SKU-{i:04d}", 100.0)
+        for i in range(800):
+            self.seed(f"SKU-{i:04d}", 101.0, "jul.csv", "refresh-2026-07")
+
+        queue = rq.flag_queue(self.conn)
+        self.assertEqual(len(queue["groups"]), 1, "must collapse to ONE card")
+        card = queue["groups"][0]
+        self.assertEqual(card["bulk_count"], 800)
+        self.assertEqual(card["individual_count"], 0)
+        self.assertEqual(card["sku_count"], 800)
+        self.assertIn("800 fields within tolerance", rq.group_label(card))
+
+        act_id = rs.bulk_approve(
+            self.conn, [m["id"] for m in card["bulk_members"]], "mchen",
+            scope=rq.group_label(card), batch_id=card["batch_id"],
+            tolerance_config_version=card["tolerance_config_version"])
+
+        acts = rs.act_log(self.conn, act_id)
+        self.assertEqual(len(acts), 1, "one act, not 800")
+        self.assertEqual(acts[0]["member_count"], 800)
+        self.assertEqual(acts[0]["kind"], "bulk_approve")
+        # 800 approvals plus 800 supersessions of the values they replace
+        self.assertEqual(acts[0]["events_written"], 1600)
+        # and the queue is now empty
+        self.assertEqual(rq.flag_queue(self.conn)["groups"], [])
+
+    def test_bulk_approval_records_the_tolerance_config_version(self):
+        self.approved("S1", 100.0)
+        self.seed("S1", 101.0, "jul.csv", "b2")
+        card = rq.flag_queue(self.conn)["groups"][0]
+        rs.bulk_approve(self.conn, [m["id"] for m in card["bulk_members"]],
+                        "mchen", tolerance_config_version=7)
+        versions = {r["tolerance_config_version"] for r in self.conn.execute(
+            "SELECT tolerance_config_version FROM observation_events "
+            "WHERE status='approved' AND act_id IS NOT NULL")}
+        self.assertEqual(versions, {7})
+
+    def test_bulk_reason_is_optional_but_individual_reasons_are_not(self):
+        self.approved("S1", 100.0)
+        self.seed("S1", 101.0, "jul.csv", "b2")
+        card = rq.flag_queue(self.conn)["groups"][0]
+        act = rs.bulk_approve(self.conn, [m["id"] for m in card["bulk_members"]],
+                              "mchen", reason_code=None)
+        self.assertIsNotNone(act)
+        with self.assertRaises(ValueError):
+            rs.reject(self.conn, card["bulk_members"][0]["id"], "mchen", "")
+
+    def test_approval_supersedes_the_value_it_replaces(self):
+        old = self.approved("S1", 100.0)
+        self.seed("S1", 101.0, "jul.csv", "b2")
+        new = rq.proposed_changes(self.conn)[0]["id"]
+        rs.approve_change(self.conn, new, "mchen", "source data wrong")
+        self.assertEqual(rs.status_of(self.conn, old), rs.STATUS_SUPERSEDED)
+        self.assertEqual(rs.status_of(self.conn, new), rs.STATUS_APPROVED)
+        self.assertEqual(rs.current_value(self.conn, "S1", "unit_weight_lb"),
+                         "101.0")
+
+    def test_outside_tolerance_lands_on_an_individual_card(self):
+        self.approved("S1", 100.0)
+        self.seed("S1", 140.0, "jul.csv", "b2")
+        queue = rq.flag_queue(self.conn)
+        self.assertEqual(len(queue["individual"]), 1)
+        self.assertIn("outside_tolerance", queue["individual"][0]["reasons"])
+
+    def test_conflicts_are_one_card_per_sku_field_not_per_file_pair(self):
+        for source in ("a.csv", "b.csv", "c.csv"):
+            rs.record_batch(self.conn, [{"sku_id": "S1", "unit_weight_lb":
+                                         {"a.csv": 19.6, "b.csv": 20.4,
+                                          "c.csv": 21.9}[source],
+                                         "source_file": source}], "b1",
+                            {source: (MAR, rs.DECLARED)})
+        conflicts = rq.open_conflicts(self.conn)
+        self.assertEqual(len(conflicts), 1, "three sources, still one card")
+        self.assertEqual(len(conflicts[0]["members"]), 3)
+
+    def test_conflicts_never_enter_the_bulk_group(self):
+        self.approved("S1", 100.0)
+        rs.record_batch(self.conn, [{"sku_id": "S1", "unit_weight_lb": 100.5,
+                                     "source_file": "x.csv"}], "b2", EFF)
+        rs.record_batch(self.conn, [{"sku_id": "S1", "unit_weight_lb": 101.0,
+                                     "source_file": "y.csv"}], "b2", EFF)
+        queue = rq.flag_queue(self.conn)
+        self.assertEqual(queue["groups"], [])
+        self.assertEqual(len(queue["conflicts"]), 1)
+
+    def test_resolving_a_conflict_approves_one_and_rejects_the_rest(self):
+        rs.record_batch(self.conn, [{"sku_id": "S1", "unit_weight_lb": 19.6,
+                                     "source_file": "a.csv"}], "b1", EFF)
+        rs.record_batch(self.conn, [{"sku_id": "S1", "unit_weight_lb": 20.4,
+                                     "source_file": "b.csv"}], "b1", EFF)
+        members = rq.open_conflicts(self.conn)[0]["members"]
+        chosen, other = members[0]["id"], members[1]["id"]
+        act = rs.resolve_conflict(self.conn, chosen, [other], "mchen",
+                                  "customer confirmed spec")
+        self.assertEqual(rs.status_of(self.conn, chosen), rs.STATUS_APPROVED)
+        self.assertEqual(rs.status_of(self.conn, other), rs.STATUS_REJECTED)
+        self.assertEqual(rs.act_log(self.conn, act)[0]["member_count"], 2)
+
+    def test_resolving_a_conflict_requires_a_reason(self):
+        rs.record_batch(self.conn, [{"sku_id": "S1", "unit_weight_lb": 1.0,
+                                     "source_file": "a.csv"}], "b1", EFF)
+        with self.assertRaises(ValueError):
+            rs.resolve_conflict(self.conn, 1, [], "mchen", "")
+
+
+class TierFlipTest(unittest.TestCase):
+    def setUp(self):
+        self.conn = rs.open_store(":memory:")
+
+    def tearDown(self):
+        self.conn.close()
+
+    def approve_full_sku(self, sku, weight):
+        rec = {"sku_id": sku, "unit_weight_lb": weight, "unit_length_in": 12.0,
+               "unit_width_in": 6.0, "unit_height_in": 4.0,
+               "source_file": "jan.csv"}
+        rs.record_batch(self.conn, [rec], "b1", EFF)
+        for row in self.conn.execute("SELECT id FROM observations WHERE sku_id=?",
+                                     (sku,)):
+            rs.approve_change(self.conn, row["id"], "seed")
+
+    def test_crossing_a_line_is_detected(self):
+        self.approve_full_sku("S1", 19.5)
+        before, after, changed = rq.tier_flip(self.conn, "S1",
+                                              "unit_weight_lb", 20.5)
+        self.assertEqual((before, after), ("Large Standard", "Heavy Standard"))
+        self.assertTrue(changed)
+
+    def test_staying_inside_a_tier_is_not_a_flip(self):
+        self.approve_full_sku("S1", 10.0)
+        _, _, changed = rq.tier_flip(self.conn, "S1", "unit_weight_lb", 11.0)
+        self.assertFalse(changed)
+
+    def test_incomplete_measurements_give_unknown_not_false(self):
+        rs.record_batch(self.conn, [{"sku_id": "S2", "unit_weight_lb": 10.0,
+                                     "source_file": "jan.csv"}], "b1", EFF)
+        oid = self.conn.execute("SELECT id FROM observations WHERE sku_id='S2'"
+                                ).fetchone()["id"]
+        rs.approve_change(self.conn, oid, "seed")
+        _, _, changed = rq.tier_flip(self.conn, "S2", "unit_weight_lb", 60.0)
+        self.assertIsNone(changed, "unknown must not be reported as no flip")
+
+
+class OverrideLogTest(unittest.TestCase):
+    def setUp(self):
+        self.conn = rs.open_store(":memory:")
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_log_is_derived_from_the_store(self):
+        rs.record_batch(self.conn, [{"sku_id": "S1", "unit_weight_lb": 1.0,
+                                     "source_file": "a.csv"}], "b1", EFF)
+        oid = self.conn.execute("SELECT id FROM observations").fetchone()["id"]
+        rs.reject(self.conn, oid, "mchen", "source data wrong")
+        rows = rs.override_log_rows(self.conn)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["reason_code"], "source data wrong")
+        self.assertEqual(rows[0]["sku_id"], "S1")
+
+    def test_export_writes_jsonl_and_is_a_projection_not_an_append(self):
+        rs.record_batch(self.conn, [{"sku_id": "S1", "unit_weight_lb": 1.0,
+                                     "source_file": "a.csv"}], "b1", EFF)
+        oid = self.conn.execute("SELECT id FROM observations").fetchone()["id"]
+        rs.reject(self.conn, oid, "mchen", "source data wrong")
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "override_log.jsonl"
+            self.assertEqual(rs.export_override_log(self.conn, path), 1)
+            self.assertEqual(rs.export_override_log(self.conn, path), 1)
+            lines = path.read_text().strip().split("\n")
+            self.assertEqual(len(lines), 1, "regenerated, not appended")
+            self.assertEqual(json.loads(lines[0])["sku_id"], "S1")
+
+    def test_legacy_file_is_frozen_once_and_never_merged(self):
+        with tempfile.TemporaryDirectory() as d:
+            legacy = Path(d) / "override_log.jsonl"
+            legacy.write_text('{"hand":"written"}\n')
+            moved = rs.freeze_legacy_override_log(legacy)
+            self.assertEqual(moved.name, "override_log.historical.jsonl")
+            self.assertEqual(moved.read_text(), '{"hand":"written"}\n')
+            self.assertFalse(legacy.exists())
+            # a second call must not clobber the frozen copy
+            legacy.write_text('{"derived":"later"}\n')
+            again = rs.freeze_legacy_override_log(legacy)
+            self.assertEqual(again.read_text(), '{"hand":"written"}\n')
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

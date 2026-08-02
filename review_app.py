@@ -23,6 +23,9 @@ import pandas as pd
 import streamlit as st
 from langgraph.types import Command
 
+import record_store as rs
+import review_queue as rq
+import severity
 from config import open_checkpointer, describe
 from graph import build_graph
 
@@ -83,6 +86,142 @@ def resume_with_decision(app, cfg, decision):
 
 # ---------------- UI ----------------
 
+def view_flags_queue(conn):
+    """View 1. Open proposed changes, grouped so a clean refresh is one card."""
+    st.subheader("Flags queue")
+    queue = rq.flag_queue(conn)
+    st.caption(f"tolerance config version {queue['tolerance_config_version']} "
+               f"({severity.DEFAULT_CONFIG.name})")
+
+    if not (queue["groups"] or queue["individual"] or queue["conflicts"]):
+        st.info("No open proposed changes. A change appears here only when it "
+                "targets a field that already has an approved value.")
+        return
+
+    # ---- group cards: the 800-field clean refresh, one act ----
+    for i, card in enumerate(queue["groups"]):
+        if not card["bulk_count"]:
+            continue
+        with st.container(border=True):
+            st.markdown(f"**{card['source_file']}**  ·  batch `{card['batch_id']}`")
+            st.write(f"{card['bulk_count'] + card['individual_count']} proposed "
+                     f"changes across {card['sku_count']} SKUs")
+            a, b, c = st.columns(3)
+            a.metric("within tolerance", card["bulk_count"], help="bulk-approvable")
+            b.metric("individual", card["individual_count"])
+            c.metric("monetary", card["monetary_count"])
+            with st.expander(f"show all {card['bulk_count']}"):
+                st.dataframe(pd.DataFrame(card["bulk_members"])[
+                    ["sku_id", "field", "current", "proposed", "source_file"]],
+                    use_container_width=True, height=240)
+            reviewer = st.text_input("Reviewer name", key=f"gr{i}")
+            reason = st.text_input("Reason (optional for within-tolerance)",
+                                   key=f"gx{i}")
+            if st.button(f"Approve all {card['bulk_count']}", type="primary",
+                         key=f"gb{i}", disabled=not reviewer):
+                act = rs.bulk_approve(
+                    conn, [m["id"] for m in card["bulk_members"]], reviewer,
+                    reason_code=reason or None,
+                    scope=rq.group_label(card), batch_id=card["batch_id"],
+                    tolerance_config_version=card["tolerance_config_version"])
+                st.success(f"Act #{act} logged: one bulk approval covering "
+                           f"{card['bulk_count']} members.")
+
+    # ---- individual cards ----
+    if queue["individual"]:
+        st.markdown(f"### Individual review ({len(queue['individual'])})")
+    for i, change in enumerate(queue["individual"]):
+        with st.expander(f"{change['sku_id']}  ·  {change['field']}  ·  "
+                         f"{', '.join(change['reasons'])}"):
+            st.write(f"**current** {change['current']}  "
+                     f"({change['current_source_file']}, eff "
+                     f"{change['current_effective_at']}, approved by "
+                     f"{change['current_approved_by']})")
+            st.write(f"**proposed** {change['proposed']}  "
+                     f"({change['source_file']}, eff {change['effective_at']}, "
+                     f"{change['effective_at_source']})")
+            if change["tier_changed"]:
+                st.warning(f"TIER FLIP: {change['tier_before']} -> "
+                           f"{change['tier_after']}")
+            elif change["tier_unknown"]:
+                st.info("Tier impact unknown: this SKU has no complete set of "
+                        "measurements yet.")
+            rev = st.text_input("Reviewer", key=f"ir{i}")
+            rsn = st.selectbox("Reason code", REASON_CODES, key=f"is{i}")
+            ok, no = st.columns(2)
+            if ok.button("Approve", key=f"ia{i}", disabled=not rev):
+                act = rs.record_act(conn, "approve", rev, 1, rsn,
+                                    f"{change['sku_id']}.{change['field']}",
+                                    change["batch_id"],
+                                    change["tolerance_config_version"])
+                rs.approve_change(conn, change["id"], rev, rsn, act,
+                                  change["batch_id"],
+                                  change["tolerance_config_version"])
+                st.success(f"Act #{act}: approved, prior value superseded.")
+            if no.button("Reject", key=f"ij{i}", disabled=not rev):
+                act = rs.record_act(conn, "reject", rev, 1, rsn,
+                                    f"{change['sku_id']}.{change['field']}",
+                                    change["batch_id"])
+                rs.reject(conn, change["id"], rev, rsn,
+                          batch_id=change["batch_id"])
+                st.success(f"Act #{act}: rejected. Current value unchanged.")
+
+    # ---- conflict cards: one per SKU-field, never one per file pair ----
+    if queue["conflicts"]:
+        st.markdown(f"### Conflicts ({len(queue['conflicts'])})")
+    for i, conflict in enumerate(queue["conflicts"]):
+        with st.container(border=True):
+            st.markdown(f"**{conflict['sku_id']}**  ·  {conflict['field']}  ·  "
+                        f"{len(conflict['members'])} sources disagree")
+            for m in conflict["members"]:
+                st.write(f"- **{m['value']}**  ({m['source_file']}, eff "
+                         f"{m['effective_at']}, {m['effective_at_source']})")
+            st.caption("No value is preselected. Choosing is the decision.")
+            rev = st.text_input("Reviewer", key=f"cr{i}")
+            rsn = st.selectbox("Reason code", REASON_CODES, key=f"cs{i}")
+            cols = st.columns(len(conflict["members"]))
+            for j, m in enumerate(conflict["members"]):
+                if cols[j].button(f"Accept {m['value']}", key=f"cb{i}_{j}",
+                                  disabled=not rev):
+                    others = [o["id"] for o in conflict["members"]
+                              if o["id"] != m["id"]]
+                    act = rs.resolve_conflict(conn, m["id"], others, rev, rsn)
+                    st.success(f"Act #{act}: {m['value']} approved, "
+                               f"{len(others)} rejected under the same act.")
+
+
+def view_change_history(conn):
+    """View 2. Read-only. Superseded values stay visible forever."""
+    st.subheader("Change history")
+    skus = [r["sku_id"] for r in conn.execute(
+        "SELECT DISTINCT sku_id FROM observations ORDER BY sku_id LIMIT 500")]
+    if not skus:
+        st.info("No observations recorded yet. Run a batch to populate the store.")
+        return
+    sku = st.selectbox("SKU", skus)
+    fields = [r["field"] for r in conn.execute(
+        "SELECT DISTINCT field FROM observations WHERE sku_id = ? ORDER BY field",
+        (sku,))]
+    field = st.selectbox("Field", fields)
+    rows = rq.change_history(conn, sku, field)
+    for row in rows:
+        st.markdown(
+            f"**{row['value']}**  ·  eff {row['effective_at']}  "
+            f"·  {row['effective_at_source']}  ·  {row['source_file']}")
+        detail = f"{row['status'].upper()}"
+        if row["decided_by"]:
+            detail += f"  by {row['decided_by']}  {row['decided_at']}"
+        if row["reason_code"]:
+            detail += f"  ({row['reason_code']})"
+        if row["act_id"]:
+            act = rs.act_log(conn, row["act_id"])
+            if act:
+                detail += (f"  act #{row['act_id']} {act[0]['kind']}, "
+                           f"{act[0]['member_count']} members")
+        st.caption(detail)
+        st.divider()
+
+
 def main():
     st.set_page_config(page_title="Intake Review", layout="wide")
     st.title("Document Intake Agent: Human Review")
@@ -92,6 +231,22 @@ def main():
 
     st.caption(describe())
 
+    conn = rs.open_store()
+    rs.freeze_legacy_override_log(OVERRIDES)
+    flags_tab, history_tab, approvals_tab = st.tabs(
+        ["Flags queue", "Change history", "Approvals"])
+    with flags_tab:
+        view_flags_queue(conn)
+    with history_tab:
+        view_change_history(conn)
+    with approvals_tab:
+        rs.export_override_log(conn, OVERRIDES)
+        view_approvals(conn)
+
+
+def view_approvals(conn):
+    """View 3. The existing batch flow for first-time records, unchanged in
+    spirit: approval resumes the graph thread."""
     app, _ledger = open_ledger_app()
     reviews = pending_reviews(app)
 
@@ -154,17 +309,26 @@ def main():
                     new_tier = st.selectbox("Tier", TIERS, key=f"t{idx}")
                     reason = st.selectbox("Reason code", REASON_CODES, key=f"r{idx}")
                     note = st.text_input("Note", key=f"n{idx}")
+                    reviewer_name = st.text_input("Reviewer", key=f"rv{idx}")
                     if st.button("Log override", key=f"b{idx}"):
-                        OVERRIDES.parent.mkdir(parents=True, exist_ok=True)
-                        with open(OVERRIDES, "a") as f:
-                            f.write(json.dumps({
-                                "at": datetime.now(timezone.utc).isoformat(),
-                                "thread_id": review["thread_id"],
-                                "sku_id": row["sku_id"], "from": row["tier"],
-                                "to": new_tier, "reason_code": reason, "note": note,
-                                "confidence_was": row["confidence"],
-                                "source_file": row["source_file"]}) + "\n")
-                        st.success("Override logged as training signal.")
+                        # A reviewer asserting a tier is a human-sourced
+                        # observation, so it goes through the same append-only
+                        # path as everything else rather than to a side file.
+                        oid = rs.record_observation(
+                            conn, sku_id=row["sku_id"], field="tier",
+                            value=new_tier, source_file="review_app",
+                            batch_id=review["thread_id"],
+                            effective_at=datetime.now(timezone.utc).isoformat(),
+                            effective_at_source=rs.DECLARED,
+                            confidence=row.get("confidence"))
+                        act = rs.record_act(
+                            conn, "approve", reviewer_name or "unknown", 1,
+                            reason, f"tier override {row['tier']} -> {new_tier}",
+                            review["thread_id"])
+                        rs.approve_change(conn, oid, reviewer_name or "unknown",
+                                          reason, act, review["thread_id"])
+                        st.success(f"Act #{act}: override recorded as training "
+                                   f"signal in the store.")
 
     st.divider()
 

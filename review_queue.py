@@ -1,0 +1,175 @@
+"""Building the review queue. Plain testable functions, no Streamlit.
+
+The dashboard renders what this module returns. Grouping, severity and tier
+flip detection are decisions, so they live here where they can be tested,
+not inside the UI.
+
+A monthly refresh of one vendor file has to arrive as ONE group card with one
+bulk-approve act, not 800 rows. That collapsing happens here.
+"""
+from pathlib import Path
+
+import record_store as rs
+import severity
+from classifier import classify_tier
+
+DIM_FIELDS = ("unit_weight_lb", "unit_length_in", "unit_width_in",
+              "unit_height_in")
+
+
+def current_field_map(conn, sku_id):
+    """Approved current values for one SKU, field to value."""
+    return {r["field"]: r["value"]
+            for r in rs.current_records(conn, sku_id=sku_id)}
+
+
+def tier_flip(conn, sku_id, field, proposed_value, current_map=None):
+    """Does this change move the SKU across a tier line?
+
+    Returns (current_tier, proposed_tier, changed). When the SKU has no
+    complete set of measurements the answer is unknown rather than False:
+    claiming no flip on incomplete data would be a defended guess.
+    """
+    if field not in DIM_FIELDS:
+        return (None, None, False)
+    values = dict(current_map if current_map is not None
+                  else current_field_map(conn, sku_id))
+    if any(values.get(f) is None for f in DIM_FIELDS):
+        return (None, None, None)
+    try:
+        before = [float(values[f]) for f in DIM_FIELDS]
+        after = dict(zip(DIM_FIELDS, before))
+        after[field] = float(proposed_value)
+    except (TypeError, ValueError):
+        return (None, None, None)
+    cur = classify_tier(*before)
+    new = classify_tier(*(after[f] for f in DIM_FIELDS))
+    return (cur["tier"], new["tier"], cur["tier"] != new["tier"])
+
+
+def proposed_changes(conn, batch_id=None):
+    """Proposed observations targeting a field that ALREADY has an approved
+    value. A first-time observation is not a change; it goes through batch
+    approval in the approvals view."""
+    sql = """
+        SELECT s.id, s.sku_id, s.field, s.value, s.source_file, s.batch_id,
+               s.effective_at, s.effective_at_source, s.confidence,
+               c.value AS current_value, c.id AS current_id,
+               c.effective_at AS current_effective_at,
+               c.source_file AS current_source_file,
+               c.decided_by AS current_approved_by
+          FROM observation_status s
+          JOIN current_records c
+            ON c.sku_id = s.sku_id AND c.field = s.field
+         WHERE s.status = 'proposed' AND s.id != c.id
+    """
+    params = []
+    if batch_id is not None:
+        sql += " AND s.batch_id = ?"
+        params.append(batch_id)
+    return [dict(r) for r in conn.execute(sql + " ORDER BY s.sku_id, s.field",
+                                          params)]
+
+
+def open_conflicts(conn, batch_id=None):
+    """SKU-fields carrying more than one distinct value that is still open.
+
+    One entry per SKU-field regardless of how many sources disagree, so the
+    dashboard never renders one card per file pair.
+    """
+    sql = """
+        SELECT sku_id, field, COUNT(DISTINCT value) AS n
+          FROM observation_status
+         WHERE status = 'proposed' AND value IS NOT NULL
+    """
+    params = []
+    if batch_id is not None:
+        sql += " AND batch_id = ?"
+        params.append(batch_id)
+    sql += " GROUP BY sku_id, field HAVING n > 1"
+
+    out = []
+    for row in conn.execute(sql, params).fetchall():
+        members = conn.execute(
+            """SELECT id, value, source_file, effective_at,
+                      effective_at_source, confidence
+                 FROM observation_status
+                WHERE status = 'proposed' AND sku_id = ? AND field = ?
+             ORDER BY value""", (row["sku_id"], row["field"])).fetchall()
+        out.append({"sku_id": row["sku_id"], "field": row["field"],
+                    "members": [dict(m) for m in members]})
+    return out
+
+
+def flag_queue(conn, cfg=None, batch_id=None):
+    """The flags queue: group cards, individual cards, conflict cards.
+
+    Group cards collapse a clean refresh into one act. Individual cards are
+    everything the config says cannot be approved in a group. Conflicts are
+    their own card type because they are settled by choosing, not by
+    approving a delta.
+    """
+    cfg = cfg or severity.load_config()
+    conflicts = open_conflicts(conn, batch_id)
+    conflicted = {(c["sku_id"], c["field"]) for c in conflicts}
+
+    changes, tier_cache = [], {}
+    for change in proposed_changes(conn, batch_id):
+        if (change["sku_id"], change["field"]) in conflicted:
+            continue  # a conflict is not a delta to approve
+        if change["sku_id"] not in tier_cache:
+            tier_cache[change["sku_id"]] = current_field_map(
+                conn, change["sku_id"])
+        before, after, flipped = tier_flip(
+            conn, change["sku_id"], change["field"], change["value"],
+            tier_cache[change["sku_id"]])
+        changes.append({**change, "current": change["current_value"],
+                        "proposed": change["value"],
+                        "tier_before": before, "tier_after": after,
+                        "tier_changed": bool(flipped),
+                        "tier_unknown": flipped is None})
+
+    split = severity.group_for_review(changes, cfg)
+
+    groups = {}
+    for entry in split["bulk"]:
+        key = (entry.get("batch_id"), entry.get("source_file"))
+        groups.setdefault(key, []).append(entry)
+
+    group_cards = []
+    for (bid, source_file), members in sorted(
+            groups.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))):
+        peers = [e for e in split["individual"]
+                 if (e.get("batch_id"), e.get("source_file")) == (bid, source_file)]
+        group_cards.append({
+            "batch_id": bid,
+            "source_file": source_file,
+            "bulk_members": members,
+            "bulk_count": len(members),
+            "individual_count": len(peers),
+            "monetary_count": sum(1 for e in peers
+                                  if "monetary_zero_tolerance" in e["reasons"]),
+            "tier_flip_count": sum(1 for e in peers if "tier_flip" in e["reasons"]),
+            "sku_count": len({e["sku_id"] for e in members} |
+                             {e["sku_id"] for e in peers}),
+            "tolerance_config_version": split["tolerance_config_version"],
+        })
+
+    return {"groups": group_cards,
+            "individual": split["individual"],
+            "conflicts": conflicts,
+            "tolerance_config_version": split["tolerance_config_version"]}
+
+
+def group_label(card):
+    """The one-line summary the spec asks a group card to render."""
+    return (f"{card['source_file']}: {card['bulk_count']} fields within "
+            f"tolerance (bulk-approve), {card['individual_count']} outside "
+            f"tolerance or otherwise individual, "
+            f"{card['monetary_count']} monetary")
+
+
+def change_history(conn, sku_id, field):
+    """Timeline for one SKU-field, newest data date first, with the act behind
+    each decision so 'why did this stop being current' is answerable."""
+    return [dict(r) for r in rs.field_history(conn, sku_id, field)]

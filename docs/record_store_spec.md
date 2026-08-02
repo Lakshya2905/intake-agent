@@ -139,12 +139,69 @@ training signal.
    emits today's staged format. conflict_surfacing_recall moves here: it went
    from its 0.00 freeze baseline to 1.00 on both runners and was promoted into
    the gating floors at 0.95.
-3. DASHBOARD, three views: flags queue, change history, approvals. This is the
-   slice that makes current_records non-empty, because approval is what makes
-   a record current. The materializer can then read from the store rather than
-   flowing extracted rows, at which point the v2 scorer's join on
-   sku_id plus source_file needs reviewing.
-4. OUTPUT CONTRACTS, submit-side. Specified below.
+3. DASHBOARD, three views: flags queue, change history, approvals. Detailed
+   below under "Dashboard slice as built".
+4. OUTPUT CONTRACTS, submit-side. Specified below. The staged-format question
+   deferred out of slice 3 lands here.
+
+### Dashboard slice as built, 2026-08-02
+
+Severity and queue building are plain functions in severity.py and
+review_queue.py; review_app.py renders what they return and holds no decision
+logic of its own.
+
+ACTS. A bulk approval writes one row in approval_acts and one event per
+member, so status stays per observation while the audit trail records a
+single decision covering its members. An 800 field clean refresh writes one
+act and 1600 events: 800 approvals plus 800 supersessions of the values they
+replace. Approving a change supersedes the value it replaces under the same
+act and reviewer, so the event log answers why a value stopped being current
+without anyone re-deriving it from dates. approval_acts is append-only under
+the same triggers as the other tables.
+
+SEVERITY. config/tolerances.yaml, version recorded on the act and on every
+event it covers, so a past bulk approval can be read back against the rule
+that justified it. Fields carry a class; the class decides whether tolerance
+applies. Unclassified fields are reviewed individually: the safe default is
+more review, not less. Reason codes are optional ONLY for bulk approval of
+within-tolerance changes, which are not overrides; every other decision
+requires one.
+
+DORMANT MONETARY RULE. The canonical schema has no monetary field, so the
+monetary class ships empty. The rule is kept alive by test rather than by
+comment: it is exercised against a synthetic config with a deliberately wide
+tolerance, proving a monetary change stays individual at any size, plus a
+control proving the wide tolerance really is wide. A test also asserts the
+shipped class is present and empty, so adding a monetary field fails loudly
+and the activation is deliberate.
+
+OVERRIDE LOG. Derived from the store rather than appended to. The old
+hand-written data/staged/override_log.jsonl is renamed once to
+override_log.historical.jsonl and never merged: rewriting it to look like it
+came from the store would be a fiction. Tier overrides from the review UI are
+now recorded as human-sourced observations, so they travel the same
+append-only path as everything else.
+
+### Finding: the staged format cannot collapse yet, and not only because of approval
+
+The plan assumed slice 3 would let the materializer read current_records,
+forcing a review of the v2 scorer's join. Probing it showed two blockers, and
+the second is structural rather than a matter of sequencing:
+
+1. staged_review.csv is the PRE-approval artifact. It is what a reviewer looks
+   at in order to approve. Built from current_records, which is approved-only,
+   it emits zero rows: measured at 142 observations and 0 current records for
+   the v2 batch.
+2. A conflicted SKU has no single value to put in the column. Choosing one is
+   the fix the spec forbids. Leaving it empty makes the record read as blocked
+   on a missing field, which is false: the value is not missing, it is
+   disputed.
+
+So the collapse is gated on conflicts being RESOLVED, not merely on approval
+existing, and a per-SKU row shape only becomes meaningful for a consumer
+reading approved records. That is output contracts. The scorer join review
+moves to slice 4 with the precondition named, and staged_review.csv keeps one
+row per observed record until then.
 
 ## Graph placement and migration
 

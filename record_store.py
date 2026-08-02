@@ -20,6 +20,7 @@ per spec section "Ordering and dates". A decision outranks the date: once an
 observation is superseded it leaves the current-record view regardless of how
 recent its data date is.
 """
+import json
 import re
 import sqlite3
 from datetime import date, datetime, timezone
@@ -66,6 +67,22 @@ CREATE TABLE IF NOT EXISTS observations (
     batch_id            TEXT NOT NULL
 );
 
+-- One row per human act. A bulk approval of 800 fields writes 800 events and
+-- exactly one act, so status stays per-observation while the audit trail
+-- records a single decision covering its members.
+CREATE TABLE IF NOT EXISTS approval_acts (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind         TEXT NOT NULL
+        CHECK (kind IN ('approve','bulk_approve','reject','resolve_conflict')),
+    reviewer     TEXT NOT NULL CHECK (length(trim(reviewer)) > 0),
+    acted_at     TEXT NOT NULL,
+    reason_code  TEXT,
+    scope        TEXT,
+    member_count INTEGER NOT NULL,
+    batch_id     TEXT,
+    tolerance_config_version INTEGER
+);
+
 CREATE TABLE IF NOT EXISTS observation_events (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     observation_id INTEGER NOT NULL REFERENCES observations(id),
@@ -76,6 +93,10 @@ CREATE TABLE IF NOT EXISTS observation_events (
     reason_code    TEXT,
     batch_id       TEXT,
     note           TEXT,
+    act_id         INTEGER REFERENCES approval_acts(id),
+    -- The tolerance config version that justified this decision, so a past
+    -- bulk approval can be read back against the rule in force at the time.
+    tolerance_config_version INTEGER,
     -- A named reviewer on every decision. Anonymous approval is structurally
     -- impossible, not merely discouraged.
     CHECK (status = 'proposed'
@@ -106,11 +127,28 @@ CREATE TRIGGER IF NOT EXISTS observation_events_no_delete
 BEFORE DELETE ON observation_events
 BEGIN SELECT RAISE(ABORT, 'observation_events is append-only'); END;
 
+CREATE TRIGGER IF NOT EXISTS approval_acts_no_update
+BEFORE UPDATE ON approval_acts
+BEGIN SELECT RAISE(ABORT, 'approval_acts is append-only'); END;
+
+CREATE TRIGGER IF NOT EXISTS approval_acts_no_delete
+BEFORE DELETE ON approval_acts
+BEGIN SELECT RAISE(ABORT, 'approval_acts is append-only'); END;
+
+"""
+
+# Views are created after any column migration, since they select columns that
+# an older store may not have had yet. They are derived, so they are dropped
+# and rebuilt rather than left stale.
+VIEWS = """
+DROP VIEW IF EXISTS current_records;
+DROP VIEW IF EXISTS observation_status;
+
 -- An observation joined to its latest event: its current status.
-CREATE VIEW IF NOT EXISTS observation_status AS
+CREATE VIEW observation_status AS
 SELECT o.*,
        e.id AS event_id, e.status, e.decided_by, e.decided_at,
-       e.reason_code, e.note
+       e.reason_code, e.note, e.act_id, e.tolerance_config_version
 FROM observations o
 JOIN observation_events e
   ON e.id = (SELECT id FROM observation_events
@@ -119,7 +157,7 @@ JOIN observation_events e
 -- Current record: the latest APPROVED observation per SKU-field, ranked by
 -- data date. Superseded and rejected observations are not candidates, which
 -- is how a human decision outranks a more recent effective_at.
-CREATE VIEW IF NOT EXISTS current_records AS
+CREATE VIEW current_records AS
 SELECT * FROM (
     SELECT s.*, ROW_NUMBER() OVER (
         PARTITION BY s.sku_id, s.field
@@ -276,8 +314,23 @@ def _to_num(value):
         return None
 
 
+def _migrate(conn):
+    """Add columns introduced after a store was first created. ADD COLUMN is
+    DDL, not an UPDATE, so the append-only triggers are untouched and no row
+    is rewritten."""
+    existing = {r["name"] for r in
+                conn.execute("PRAGMA table_info(observation_events)")}
+    for name, decl in (("act_id", "INTEGER"),
+                       ("tolerance_config_version", "INTEGER")):
+        if name not in existing:
+            conn.execute(
+                f"ALTER TABLE observation_events ADD COLUMN {name} {decl}")
+
+
 def init_schema(conn):
     conn.executescript(SCHEMA)
+    _migrate(conn)
+    conn.executescript(VIEWS)
     conn.commit()
     return conn
 
@@ -325,7 +378,8 @@ def record_observation(conn, sku_id, field, value, source_file, batch_id,
 
 
 def _append_event(conn, observation_id, status, decided_by,
-                  reason_code=None, batch_id=None, note=None):
+                  reason_code=None, batch_id=None, note=None, act_id=None,
+                  tolerance_config_version=None):
     """The only way any status changes. Appends; never updates."""
     if status in REASON_REQUIRED and not (reason_code or "").strip():
         raise ValueError(f"{status} requires a reason code")
@@ -335,10 +389,10 @@ def _append_event(conn, observation_id, status, decided_by,
         cur = conn.execute(
             """INSERT INTO observation_events
                (observation_id, status, decided_by, decided_at, reason_code,
-                batch_id, note)
-               VALUES (?,?,?,?,?,?,?)""",
+                batch_id, note, act_id, tolerance_config_version)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
             (observation_id, status, decided_by, _now(), reason_code,
-             batch_id, note))
+             batch_id, note, act_id, tolerance_config_version))
     return cur.lastrowid
 
 
@@ -361,6 +415,160 @@ def supersede(conn, observation_id, reviewer, reason_code,
     date is."""
     return _append_event(conn, observation_id, STATUS_SUPERSEDED, reviewer,
                          reason_code, batch_id, note)
+
+
+# ---------------- acts: one human decision, many members ----------------
+
+# Machine-generated consequence of a human approval, not a decision of its own.
+REASON_SUPERSEDED_BY_APPROVAL = "superseded_by_approval"
+
+
+def record_act(conn, kind, reviewer, member_count, reason_code=None,
+               scope=None, batch_id=None, tolerance_config_version=None):
+    """Log one human act. A bulk approval of 800 fields is one act."""
+    if not (reviewer or "").strip():
+        raise ValueError("an act requires a named reviewer")
+    with conn:
+        cur = conn.execute(
+            """INSERT INTO approval_acts
+               (kind, reviewer, acted_at, reason_code, scope, member_count,
+                batch_id, tolerance_config_version)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (kind, reviewer, _now(), reason_code, scope, member_count,
+             batch_id, tolerance_config_version))
+    return cur.lastrowid
+
+
+def _prior_current_id(conn, sku_id, field, exclude_id):
+    row = conn.execute(
+        "SELECT id FROM current_records WHERE sku_id = ? AND field = ?",
+        (sku_id, field)).fetchone()
+    if row is None or row["id"] == exclude_id:
+        return None
+    return row["id"]
+
+
+def approve_change(conn, observation_id, reviewer, reason_code=None,
+                   act_id=None, batch_id=None, tolerance_config_version=None,
+                   supersede_prior=True):
+    """Approve one proposed observation.
+
+    The value it replaces is superseded under the same act and reviewer, so
+    the event log answers why a value stopped being current without anyone
+    having to re-derive it from dates.
+    """
+    target = conn.execute(
+        "SELECT sku_id, field FROM observations WHERE id = ?",
+        (observation_id,)).fetchone()
+    if target is None:
+        raise ValueError(f"no observation {observation_id}")
+    prior = _prior_current_id(conn, target["sku_id"], target["field"],
+                              observation_id) if supersede_prior else None
+    _append_event(conn, observation_id, STATUS_APPROVED, reviewer, reason_code,
+                  batch_id, None, act_id, tolerance_config_version)
+    if prior is not None:
+        _append_event(conn, prior, STATUS_SUPERSEDED, reviewer,
+                      REASON_SUPERSEDED_BY_APPROVAL, batch_id,
+                      f"superseded by observation {observation_id}", act_id,
+                      tolerance_config_version)
+    return act_id
+
+
+def bulk_approve(conn, observation_ids, reviewer, reason_code=None, scope=None,
+                 batch_id=None, tolerance_config_version=None):
+    """Approve a group of within-tolerance changes as ONE act.
+
+    Reason code is optional here and only here: approving a change that sits
+    inside the configured tolerance is not an override. The tolerance config
+    version is recorded on the act and on every event it covers.
+    """
+    ids = list(observation_ids)
+    act_id = record_act(conn, "bulk_approve", reviewer, len(ids), reason_code,
+                        scope, batch_id, tolerance_config_version)
+    for oid in ids:
+        approve_change(conn, oid, reviewer, reason_code, act_id, batch_id,
+                       tolerance_config_version)
+    return act_id
+
+
+def resolve_conflict(conn, chosen_id, rejected_ids, reviewer, reason_code,
+                     batch_id=None):
+    """Settle a conflict by choosing. The values not chosen are rejected with
+    the same reason under the same act; nothing is silently dropped."""
+    if not (reason_code or "").strip():
+        raise ValueError("resolving a conflict requires a reason code")
+    rejected = list(rejected_ids)
+    act_id = record_act(conn, "resolve_conflict", reviewer,
+                        1 + len(rejected), reason_code,
+                        f"conflict resolved in favour of {chosen_id}", batch_id)
+    approve_change(conn, chosen_id, reviewer, reason_code, act_id, batch_id)
+    for oid in rejected:
+        _append_event(conn, oid, STATUS_REJECTED, reviewer, reason_code,
+                      batch_id, f"not chosen; {chosen_id} approved", act_id)
+    return act_id
+
+
+def act_log(conn, act_id=None):
+    """Acts newest first, with the number of events each one actually wrote."""
+    sql = """SELECT a.*, (SELECT COUNT(*) FROM observation_events e
+                           WHERE e.act_id = a.id) AS events_written
+               FROM approval_acts a"""
+    params = ()
+    if act_id is not None:
+        sql += " WHERE a.id = ?"
+        params = (act_id,)
+    return conn.execute(sql + " ORDER BY a.id DESC", params).fetchall()
+
+
+# ---------------- derived training signal ----------------
+
+def override_log_rows(conn):
+    """Derive the training-signal log from the store.
+
+    The store is the single write path; this is an export, not a second
+    ledger. Every decision carrying a reason code appears, which is every
+    rejection, every supersession and every conflict resolution.
+    """
+    sql = """
+        SELECT e.id AS event_id, e.decided_at AS at, e.status, e.decided_by,
+               e.reason_code, e.note, e.act_id, e.tolerance_config_version,
+               a.kind AS act_kind, a.member_count,
+               o.sku_id, o.field, o.value, o.source_file,
+               o.effective_at, o.effective_at_source
+          FROM observation_events e
+          JOIN observations o ON o.id = e.observation_id
+     LEFT JOIN approval_acts a ON a.id = e.act_id
+         WHERE e.reason_code IS NOT NULL
+      ORDER BY e.id DESC
+    """
+    return [dict(r) for r in conn.execute(sql)]
+
+
+def export_override_log(conn, path):
+    """Write the derived log as JSONL. Regenerated wholesale each time,
+    because it is a projection of the store rather than an append target."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = override_log_rows(conn)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return len(rows)
+
+
+def freeze_legacy_override_log(path):
+    """Retire the hand-appended log to a historical name, once.
+
+    The old file was written directly by the review UI before the store
+    existed. It is kept, never merged: rewriting history to look like it came
+    from the store would be a fiction.
+    """
+    path = Path(path)
+    if not path.exists():
+        return None
+    historical = path.with_name("override_log.historical.jsonl")
+    if historical.exists():
+        return historical
+    path.rename(historical)
+    return historical
 
 
 def status_of(conn, observation_id):
