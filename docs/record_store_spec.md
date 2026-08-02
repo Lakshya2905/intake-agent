@@ -215,6 +215,43 @@ presented as the same thing. handling_group follows the winning tier. Both
 runners apply the rule. Eval runs contain no overrides, so every row reads
 tier_source=computed and the frozen metrics are unaffected.
 
+### Change history attribution (2026-08-02) and two gaps it exposed
+
+Every timeline entry carries origin and decision, as a projection of what
+observations and observation_events already hold. No schema change was made.
+
+- ORIGIN. source_derived entries name the source file and cell.
+  human_declared entries name the review UI.
+- DECISION. decided_by, decided_at and reason come from the APPROVING event
+  specifically, not the latest one, so an entry that was approved and later
+  superseded still shows who approved it. A bulk member shows who clicked,
+  the act reference, the member count, and the tolerance config version in
+  force.
+- FILTERS. By person, matching whoever approved an entry, whoever the act was
+  logged against, or whoever last decided on it, so one name finds everything
+  a reviewer touched. By source file. By SKU and field.
+
+Two things turned out NOT to be reconstructable. Both are recorded rather
+than patched around, and both are asserted by test so they cannot be quietly
+forgotten:
+
+1. SOURCE CELL IS NEVER CAPTURED. The observations table has a source_cell
+   column and record_observation accepts one, but record_batch writes NULL for
+   it, along with conversion_applied and confidence. Nothing in either runner
+   supplies them. So origin can name the file but never the cell. Fixing it
+   means carrying cell coordinates out of the extractor, which is extractor
+   work and is not attempted here. The projection renders "cell not captured"
+   rather than a blank that would read as a missing value.
+2. THE AUTHOR OF A HUMAN OBSERVATION IS NOT RECORDED. The store knows who
+   APPROVED a human_declared observation, never who wrote it. The automatic
+   proposed event carries decided_by NULL by design. In today's review flow
+   the same person does both in one click, so the approver happens to be the
+   author, but that is a property of the UI and not of the data: a flow where
+   one reviewer proposes and another approves would silently misattribute.
+   The projection says "author not recorded" and reports the approver in the
+   decision column where it belongs, rather than presenting the approver as
+   the author.
+
 ### Finding: the staged format cannot collapse yet, and not only because of approval
 
 The plan assumed slice 3 would let the materializer read current_records,

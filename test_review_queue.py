@@ -446,6 +446,113 @@ class HumanOverrideTest(unittest.TestCase):
         self.assertEqual(out["handling_group"][0], "Heavy Standard / Fast")
 
 
+class AttributionTest(unittest.TestCase):
+    """Attribution is a projection, so these tests are about what the store
+    can and cannot honestly say."""
+
+    def setUp(self):
+        self.conn = rs.open_store(":memory:")
+
+    def tearDown(self):
+        self.conn.close()
+
+    def seed(self, sku, value, source="vendorD.csv", batch="b1"):
+        rs.record_batch(self.conn, [{"sku_id": sku, "unit_weight_lb": value,
+                                     "source_file": source}], batch,
+                        {source: (MAR, rs.DECLARED)})
+        return self.conn.execute(
+            "SELECT id FROM observations WHERE sku_id=? ORDER BY id DESC LIMIT 1",
+            (sku,)).fetchone()["id"]
+
+    def test_origin_names_the_source_file_for_source_derived(self):
+        oid = self.seed("S1", 19.6)
+        rs.approve_change(self.conn, oid, "jordan")
+        entry = rq.attributed_history(self.conn, "S1", "unit_weight_lb")[0]
+        self.assertEqual(entry["origin_type"], "source_derived")
+        self.assertIn("vendorD.csv", entry["origin"])
+
+    def test_decision_comes_from_the_approving_event_not_the_latest(self):
+        old = self.seed("S1", 19.6)
+        rs.approve_change(self.conn, old, "jordan", "customer confirmed spec")
+        new = self.seed("S1", 21.0, "vendorE.csv", "b2")
+        rs.approve_change(self.conn, new, "mchen", "source data wrong")
+        # old is now superseded by mchen, but jordan approved it
+        entry = [e for e in rq.attributed_history(self.conn, "S1",
+                                                  "unit_weight_lb")
+                 if e["id"] == old][0]
+        self.assertEqual(entry["current_status"], rs.STATUS_SUPERSEDED)
+        self.assertEqual(entry["approved_by"], "jordan")
+        self.assertIn("jordan", entry["decision"])
+
+    def test_never_approved_entries_say_so_rather_than_showing_nobody(self):
+        self.seed("S1", 19.6)
+        entry = rq.attributed_history(self.conn, "S1", "unit_weight_lb")[0]
+        self.assertIsNone(entry["approved_by"])
+        self.assertIn("never approved", entry["decision"])
+
+    def test_bulk_member_shows_who_clicked_and_the_config_version(self):
+        ids = [self.seed(f"S{i}", 19.6) for i in range(5)]
+        rs.bulk_approve(self.conn, ids, "jordan", scope="vendorD refresh",
+                        tolerance_config_version=3)
+        entry = rq.attributed_history(self.conn, "S0", "unit_weight_lb")[0]
+        self.assertEqual(entry["approved_by"], "jordan")
+        self.assertEqual(entry["act_kind"], "bulk_approve")
+        self.assertEqual(entry["act_member_count"], 5)
+        self.assertIn("bulk of 5 members", entry["decision"])
+        self.assertIn("tolerance config v3", entry["decision"])
+
+    def test_filter_by_person(self):
+        a = self.seed("S1", 19.6)
+        b = self.seed("S2", 20.6)
+        rs.approve_change(self.conn, a, "jordan")
+        rs.approve_change(self.conn, b, "mchen")
+        found = rq.attributed_entries(self.conn, person="jordan")
+        self.assertEqual([e["sku_id"] for e in found], ["S1"])
+
+    def test_filter_by_person_finds_bulk_members_too(self):
+        ids = [self.seed(f"S{i}", 19.6) for i in range(3)]
+        rs.bulk_approve(self.conn, ids, "jordan")
+        found = rq.attributed_entries(self.conn, person="jordan")
+        self.assertEqual(len(found), 3)
+
+    def test_filter_by_source_file(self):
+        self.seed("S1", 19.6, "vendorD.csv")
+        self.seed("S2", 20.6, "vendorE.csv")
+        found = rq.attributed_entries(self.conn, source_file="vendorD.csv")
+        self.assertEqual([e["sku_id"] for e in found], ["S1"])
+
+    def test_people_and_sources_are_listed_for_the_filters(self):
+        a = self.seed("S1", 19.6, "vendorD.csv")
+        rs.approve_change(self.conn, a, "jordan")
+        self.assertIn("jordan", rq.known_people(self.conn))
+        self.assertIn("vendorD.csv", rq.known_source_files(self.conn))
+
+    # ---- the two attribution gaps, asserted as gaps ----
+    def test_source_cell_is_not_captured_and_the_projection_says_so(self):
+        """GAP: record_batch writes no source_cell, so origin cannot name the
+        cell. The projection states that rather than rendering a blank."""
+        oid = self.seed("S1", 19.6)
+        rs.approve_change(self.conn, oid, "jordan")
+        entry = rq.attributed_history(self.conn, "S1", "unit_weight_lb")[0]
+        self.assertIsNone(entry["source_cell"])
+        self.assertIn(rq.CELL_NOT_CAPTURED, entry["origin"])
+
+    def test_human_authorship_is_not_recorded_and_is_not_faked(self):
+        """GAP: the store records who APPROVED a human observation, never who
+        wrote it. The projection must not present the approver as the author."""
+        oid = rs.record_observation(
+            self.conn, "S1", rs.TIER_FIELD, "Heavy Standard", "review_app",
+            "b1", effective_at=JUN, effective_at_source=rs.DECLARED,
+            kind=rs.KIND_HUMAN, basis={"unit_weight_lb": 19.5})
+        rs.approve_change(self.conn, oid, "jordan", "customer confirmed spec")
+        entry = rq.attributed_history(self.conn, "S1", rs.TIER_FIELD)[0]
+        self.assertEqual(entry["origin_type"], "human_declared")
+        self.assertIn(rq.AUTHOR_NOT_RECORDED, entry["origin"])
+        # the approver is still reported, in the decision column where it belongs
+        self.assertEqual(entry["approved_by"], "jordan")
+        self.assertNotIn("jordan", entry["origin"])
+
+
 class OverrideLogTest(unittest.TestCase):
     def setUp(self):
         self.conn = rs.open_store(":memory:")

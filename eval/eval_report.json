@@ -22,7 +22,7 @@
     "pass": true
   },
   "storage": {
-    "tests_run": 95,
+    "tests_run": 105,
     "tests_failed": 0,
     "storage_invariants": 1.0,
     "failures": [],

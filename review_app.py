@@ -217,36 +217,54 @@ def view_flags_queue(conn):
                                f"{len(others)} rejected under the same act.")
 
 
+def _render_timeline(rows):
+    for row in rows:
+        st.markdown(f"**{row['value']}**  ·  {row['sku_id']} · {row['field']}"
+                    f"  ·  eff {row['effective_at']} ({row['effective_at_source']})")
+        a, b = st.columns(2)
+        a.caption(f"**origin** · {row['origin_type']}  \n{row['origin']}"
+                  + (f"  \n{row['origin_detail']}" if row.get("origin_detail") else ""))
+        b.caption(f"**decision** · {row['current_status'].upper()}  \n{row['decision']}")
+        st.divider()
+
+
 def view_change_history(conn):
-    """View 2. Read-only. Superseded values stay visible forever."""
+    """View 2. Read-only. Superseded values stay visible forever, and every
+    entry says where it came from and who decided it."""
     st.subheader("Change history")
-    skus = [r["sku_id"] for r in conn.execute(
-        "SELECT DISTINCT sku_id FROM observations ORDER BY sku_id LIMIT 500")]
-    if not skus:
+    people = rq.known_people(conn)
+    sources = rq.known_source_files(conn)
+    if not sources:
         st.info("No observations recorded yet. Run a batch to populate the store.")
         return
+
+    mode = st.radio("Browse by", ["SKU and field", "Person", "Source file"],
+                    horizontal=True)
+
+    if mode == "Person":
+        who = st.selectbox("Reviewer", people or ["(nobody has decided anything yet)"])
+        if people:
+            rows = rq.attributed_entries(conn, person=who)
+            st.caption(f"{len(rows)} entries {who} approved, acted on, or last "
+                       f"decided")
+            _render_timeline(rows)
+        return
+
+    if mode == "Source file":
+        src = st.selectbox("Source file", sources)
+        rows = rq.attributed_entries(conn, source_file=src)
+        st.caption(f"{len(rows)} entries that came from {src}")
+        _render_timeline(rows)
+        return
+
+    skus = [r["sku_id"] for r in conn.execute(
+        "SELECT DISTINCT sku_id FROM observations ORDER BY sku_id LIMIT 500")]
     sku = st.selectbox("SKU", skus)
     fields = [r["field"] for r in conn.execute(
         "SELECT DISTINCT field FROM observations WHERE sku_id = ? ORDER BY field",
         (sku,))]
     field = st.selectbox("Field", fields)
-    rows = rq.change_history(conn, sku, field)
-    for row in rows:
-        st.markdown(
-            f"**{row['value']}**  ·  eff {row['effective_at']}  "
-            f"·  {row['effective_at_source']}  ·  {row['source_file']}")
-        detail = f"{row['status'].upper()}"
-        if row["decided_by"]:
-            detail += f"  by {row['decided_by']}  {row['decided_at']}"
-        if row["reason_code"]:
-            detail += f"  ({row['reason_code']})"
-        if row["act_id"]:
-            act = rs.act_log(conn, row["act_id"])
-            if act:
-                detail += (f"  act #{row['act_id']} {act[0]['kind']}, "
-                           f"{act[0]['member_count']} members")
-        st.caption(detail)
-        st.divider()
+    _render_timeline(rq.attributed_history(conn, sku, field))
 
 
 def main():

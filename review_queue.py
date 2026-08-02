@@ -227,6 +227,126 @@ def group_label(card):
             f"{card['monetary_count']} monetary")
 
 
+# Attribution is a projection of what the store already holds. Where it cannot
+# be reconstructed, the projection says so rather than leaving a blank that
+# reads as "nobody" or substituting a neighbouring fact that happens to fit.
+CELL_NOT_CAPTURED = "cell not captured"
+AUTHOR_NOT_RECORDED = "author not recorded"
+
+_ATTRIBUTION_SQL = """
+    SELECT o.*,
+           ap.decided_by  AS approved_by,
+           ap.decided_at  AS approved_at,
+           ap.reason_code AS approve_reason,
+           ap.act_id      AS approve_act_id,
+           ap.tolerance_config_version AS approve_config_version,
+           a.kind         AS act_kind,
+           a.reviewer     AS act_reviewer,
+           a.member_count AS act_member_count,
+           a.scope        AS act_scope,
+           st.status      AS current_status,
+           st.decided_by  AS latest_decided_by,
+           st.decided_at  AS latest_decided_at,
+           st.reason_code AS latest_reason
+      FROM observations o
+      JOIN observation_status st ON st.id = o.id
+      LEFT JOIN observation_events ap ON ap.id = (
+           SELECT id FROM observation_events
+            WHERE observation_id = o.id AND status = 'approved'
+         ORDER BY id DESC LIMIT 1)
+      LEFT JOIN approval_acts a ON a.id = ap.act_id
+"""
+
+
+def _attribute(row):
+    """Add the display-level origin and decision strings to one row."""
+    entry = dict(row)
+    if entry.get("kind") == rs.KIND_HUMAN:
+        entry["origin_type"] = "human_declared"
+        # The store records who APPROVED a human observation, not who wrote
+        # it. Those are the same person in today's review flow, but that is a
+        # property of the UI, not of the data, so it is not asserted here.
+        entry["origin"] = f"review UI ({AUTHOR_NOT_RECORDED})"
+        entry["origin_detail"] = entry.get("basis")
+    else:
+        entry["origin_type"] = "source_derived"
+        cell = entry.get("source_cell")
+        entry["origin"] = (f"{entry.get('source_file')} cell {cell}" if cell
+                           else f"{entry.get('source_file')} ({CELL_NOT_CAPTURED})")
+        entry["origin_detail"] = entry.get("conversion_applied")
+
+    if entry.get("approved_by"):
+        decision = f"{entry['approved_by']} on {entry['approved_at']}"
+        if entry.get("approve_reason"):
+            decision += f" ({entry['approve_reason']})"
+        if entry.get("approve_act_id"):
+            decision += f" via act #{entry['approve_act_id']}"
+            if entry.get("act_kind") == "bulk_approve":
+                decision += (f", bulk of {entry.get('act_member_count')} "
+                             f"members, tolerance config v"
+                             f"{entry.get('approve_config_version')}")
+        entry["decision"] = decision
+    else:
+        entry["decision"] = f"never approved (currently {entry['current_status']})"
+    return entry
+
+
+def attributed_history(conn, sku_id, field):
+    """Timeline for one SKU-field with origin and decision on every entry.
+
+    The decision columns come from the APPROVING event specifically, not from
+    the latest one: an entry that was approved and later superseded still
+    shows who approved it, which is the question the view exists to answer.
+    """
+    sql = _ATTRIBUTION_SQL + """
+         WHERE o.sku_id = ? AND o.field = ?
+      ORDER BY o.effective_at DESC, o.observed_at DESC, o.id DESC"""
+    return [_attribute(r) for r in conn.execute(sql, (sku_id, field))]
+
+
+def attributed_entries(conn, person=None, source_file=None, sku_id=None,
+                       limit=500):
+    """The same projection across SKUs, filterable.
+
+    person matches whoever approved the entry, whoever the act was logged
+    against, or whoever made the most recent decision on it, so one name finds
+    everything a reviewer touched rather than only what they approved last.
+    """
+    where, params = [], []
+    if person:
+        where.append("(ap.decided_by = ? OR a.reviewer = ? OR st.decided_by = ?)")
+        params += [person, person, person]
+    if source_file:
+        where.append("o.source_file = ?")
+        params.append(source_file)
+    if sku_id:
+        where.append("o.sku_id = ?")
+        params.append(sku_id)
+    sql = _ATTRIBUTION_SQL
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY o.id DESC LIMIT ?"
+    params.append(limit)
+    return [_attribute(r) for r in conn.execute(sql, params)]
+
+
+def known_people(conn):
+    """Every person who has decided anything, for the filter selector."""
+    rows = conn.execute(
+        """SELECT DISTINCT decided_by AS who FROM observation_events
+            WHERE decided_by IS NOT NULL
+            UNION
+           SELECT DISTINCT reviewer FROM approval_acts""").fetchall()
+    return sorted(r["who"] for r in rows if r["who"])
+
+
+def known_source_files(conn):
+    rows = conn.execute(
+        "SELECT DISTINCT source_file AS f FROM observations "
+        "WHERE source_file IS NOT NULL ORDER BY 1").fetchall()
+    return [r["f"] for r in rows]
+
+
 def change_history(conn, sku_id, field):
     """Timeline for one SKU-field, newest data date first, with the act behind
     each decision so 'why did this stop being current' is answerable."""
