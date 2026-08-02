@@ -293,6 +293,159 @@ class TierFlipTest(unittest.TestCase):
         self.assertIsNone(changed, "unknown must not be reported as no flip")
 
 
+class HumanOverrideTest(unittest.TestCase):
+    """kind, basis snapshot, invalidation and precedence."""
+
+    def setUp(self):
+        self.conn = rs.open_store(":memory:")
+        self.basis = {"unit_weight_lb": 19.5, "unit_length_in": 12.0,
+                      "unit_width_in": 6.0, "unit_height_in": 4.0}
+
+    def tearDown(self):
+        self.conn.close()
+
+    def seed_measurements(self, sku="S1", weight=19.5):
+        rec = {"sku_id": sku, "source_file": "jan.csv", **self.basis}
+        rec["unit_weight_lb"] = weight
+        rs.record_batch(self.conn, [rec], "b1", EFF)
+        for row in self.conn.execute(
+                "SELECT id FROM observations WHERE sku_id=? AND kind=?",
+                (sku, rs.KIND_SOURCE)):
+            rs.approve_change(self.conn, row["id"], "seed")
+
+    def override_tier(self, sku="S1", tier="Heavy Standard", basis=None):
+        oid = rs.record_observation(
+            self.conn, sku, rs.TIER_FIELD, tier, "review_app", "b1",
+            effective_at=JUN, effective_at_source=rs.DECLARED,
+            kind=rs.KIND_HUMAN, basis=basis if basis is not None else self.basis)
+        rs.approve_change(self.conn, oid, "mchen", "customer confirmed spec")
+        return oid
+
+    def test_kind_distinguishes_human_from_source(self):
+        self.seed_measurements()
+        oid = self.override_tier()
+        kinds = {r["field"]: r["kind"] for r in self.conn.execute(
+            "SELECT field, kind FROM observations")}
+        self.assertEqual(kinds["tier"], rs.KIND_HUMAN)
+        self.assertEqual(kinds["unit_weight_lb"], rs.KIND_SOURCE)
+        self.assertIsNotNone(oid)
+
+    def test_a_human_observation_must_carry_its_basis(self):
+        with self.assertRaises(ValueError):
+            rs.record_observation(self.conn, "S1", rs.TIER_FIELD, "Large Standard",
+                                  "review_app", "b1", effective_at=JUN,
+                                  effective_at_source=rs.DECLARED,
+                                  kind=rs.KIND_HUMAN, basis=None)
+
+    def test_basis_snapshot_is_stored_as_given(self):
+        self.seed_measurements()
+        oid = self.override_tier()
+        row = self.conn.execute("SELECT basis FROM observations WHERE id=?",
+                                (oid,)).fetchone()
+        self.assertEqual(json.loads(row["basis"])["unit_weight_lb"], 19.5)
+
+    def test_override_returns_to_the_queue_when_its_basis_changes(self):
+        """The rule, end to end: override a tier, then approve a weight change
+        that crosses a line, and the override must be back in the queue."""
+        self.seed_measurements(weight=19.5)
+        oid = self.override_tier(tier="Heavy Standard")
+        self.assertEqual(rs.status_of(self.conn, oid), rs.STATUS_APPROVED)
+
+        # a new weight arrives that crosses the 20 lb line, and is approved
+        rs.record_batch(self.conn, [{"sku_id": "S1", "unit_weight_lb": 20.5,
+                                     "source_file": "jul.csv"}], "b2", EFF)
+        new = self.conn.execute(
+            "SELECT id FROM observations WHERE sku_id='S1' AND field='unit_weight_lb'"
+            " ORDER BY id DESC LIMIT 1").fetchone()["id"]
+        rs.approve_change(self.conn, new, "mchen", "measurement corrected at dock")
+
+        self.assertEqual(rs.status_of(self.conn, oid), rs.STATUS_PROPOSED,
+                         "the override must not survive its evidence")
+        stale = rq.invalidated_overrides(self.conn)
+        self.assertEqual([s["id"] for s in stale], [oid])
+        self.assertEqual(stale[0]["invalidation_reason"], rs.REASON_BASIS_CHANGED)
+        # and it is visible in the queue the dashboard renders
+        self.assertEqual(
+            [s["id"] for s in rq.flag_queue(self.conn)["stale_overrides"]], [oid])
+
+    def test_an_unchanged_basis_value_leaves_the_override_alone(self):
+        self.seed_measurements(weight=19.5)
+        oid = self.override_tier()
+        rs.record_batch(self.conn, [{"sku_id": "S1", "unit_weight_lb": 19.5,
+                                     "source_file": "jul.csv"}], "b2", EFF)
+        new = self.conn.execute(
+            "SELECT id FROM observations WHERE sku_id='S1' AND field='unit_weight_lb'"
+            " ORDER BY id DESC LIMIT 1").fetchone()["id"]
+        rs.approve_change(self.conn, new, "mchen", "rounding, trust source")
+        self.assertEqual(rs.status_of(self.conn, oid), rs.STATUS_APPROVED)
+
+    def test_unknown_basis_is_flagged_rather_than_assumed_fine(self):
+        self.seed_measurements()
+        oid = rs.record_observation(
+            self.conn, "S1", rs.TIER_FIELD, "Heavy Standard", "legacy", "b1",
+            effective_at=JUN, effective_at_source=rs.DECLARED,
+            kind=rs.KIND_HUMAN, basis={})   # no basis values captured
+        rs.approve_change(self.conn, oid, "mchen", "customer confirmed spec")
+        rs.record_batch(self.conn, [{"sku_id": "S1", "unit_weight_lb": 99.0,
+                                     "source_file": "jul.csv"}], "b2", EFF)
+        new = self.conn.execute(
+            "SELECT id FROM observations WHERE sku_id='S1' AND field='unit_weight_lb'"
+            " ORDER BY id DESC LIMIT 1").fetchone()["id"]
+        rs.approve_change(self.conn, new, "mchen", "source data wrong")
+        self.assertEqual(rs.status_of(self.conn, oid), rs.STATUS_PROPOSED)
+
+    def test_a_non_basis_field_does_not_invalidate(self):
+        self.seed_measurements()
+        oid = self.override_tier()
+        rs.record_batch(self.conn, [{"sku_id": "S1", "monthly_outbound": 999,
+                                     "source_file": "jul.csv"}], "b2", EFF)
+        new = self.conn.execute(
+            "SELECT id FROM observations WHERE field='monthly_outbound'"
+            " ORDER BY id DESC LIMIT 1").fetchone()["id"]
+        rs.approve_change(self.conn, new, "mchen", "source data wrong")
+        self.assertEqual(rs.status_of(self.conn, oid), rs.STATUS_APPROVED)
+
+    # ---- precedence ----
+    def test_live_override_outranks_the_computed_tier(self):
+        self.seed_measurements()
+        self.override_tier(tier="Heavy Standard")
+        tier, source = rq.effective_tier(self.conn, "S1", "Large Standard")
+        self.assertEqual((tier, source), ("Heavy Standard", "human_override"))
+
+    def test_computed_wins_when_no_override_exists(self):
+        self.seed_measurements()
+        tier, source = rq.effective_tier(self.conn, "S1", "Large Standard")
+        self.assertEqual((tier, source), ("Large Standard", "computed"))
+
+    def test_computed_wins_once_the_override_is_invalidated(self):
+        self.seed_measurements(weight=19.5)
+        self.override_tier(tier="Heavy Standard")
+        rs.record_batch(self.conn, [{"sku_id": "S1", "unit_weight_lb": 20.5,
+                                     "source_file": "jul.csv"}], "b2", EFF)
+        new = self.conn.execute(
+            "SELECT id FROM observations WHERE sku_id='S1' AND field='unit_weight_lb'"
+            " ORDER BY id DESC LIMIT 1").fetchone()["id"]
+        rs.approve_change(self.conn, new, "mchen", "measurement corrected at dock")
+        tier, source = rq.effective_tier(self.conn, "S1", "Large Standard")
+        self.assertEqual((tier, source), ("Large Standard", "computed"),
+                         "an invalidated override must not still govern")
+
+    def test_precedence_applied_across_a_frame_marks_its_authority(self):
+        import pandas as pd
+        self.seed_measurements()
+        self.override_tier(tier="Heavy Standard")
+        df = pd.DataFrame([{"sku_id": "S1", "tier": "Large Standard",
+                            "velocity_band": "Fast", "handling_group":
+                            "Large Standard / Fast"},
+                           {"sku_id": "S2", "tier": "Small Standard",
+                            "velocity_band": "Slow", "handling_group":
+                            "Small Standard / Slow"}])
+        out = rq.apply_tier_precedence(df, self.conn)
+        self.assertEqual(list(out["tier"]), ["Heavy Standard", "Small Standard"])
+        self.assertEqual(list(out["tier_source"]), ["human_override", "computed"])
+        self.assertEqual(out["handling_group"][0], "Heavy Standard / Fast")
+
+
 class OverrideLogTest(unittest.TestCase):
     def setUp(self):
         self.conn = rs.open_store(":memory:")

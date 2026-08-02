@@ -182,6 +182,39 @@ came from the store would be a fiction. Tier overrides from the review UI are
 now recorded as human-sourced observations, so they travel the same
 append-only path as everything else.
 
+### Human overrides: kind, basis, invalidation, precedence (approved 2026-08-02)
+
+A reviewer asserting a tier travels the same append-only path as a vendor file
+stating a weight, but it is not the same kind of fact, and the difference is
+carried in the data rather than in a convention.
+
+KIND. Every observation carries kind: source_derived or human_declared. The
+column is NOT NULL and defaults to source_derived, so existing rows backfill
+correctly. The CHECK constraint exists on stores created fresh; SQLite cannot
+add one to an existing table, so the function layer enforces it in both cases.
+
+BASIS. A human_declared observation must carry a basis snapshot: the
+measurement values it was decided against, stored as JSON. Recording one
+without a basis raises, because an override with no recorded evidence cannot
+be invalidated later and would quietly become permanent.
+
+INVALIDATION. When a change to any basis field is APPROVED, dependent human
+tier overrides for that SKU are flagged for re-review. The snapshot decides:
+if the approved value equals what the override was decided against, nothing
+changed and the override stands. If the basis is missing or unreadable the
+override is flagged, because a claim that cannot be checked is not a claim
+that passed. Invalidation appends a proposed event carrying reason
+basis_changed, so the override goes back in front of a person rather than
+being rejected on the machine's authority. A judgement never silently
+outlives its evidence, and it is never discarded without a human either.
+
+PRECEDENCE. The materializer applies: a live human override outranks the
+computed tier; invalidated or absent, the computed tier wins. Staged output
+carries tier_source, so a human judgement and a computed one are never
+presented as the same thing. handling_group follows the winning tier. Both
+runners apply the rule. Eval runs contain no overrides, so every row reads
+tier_source=computed and the frozen metrics are unaffected.
+
 ### Finding: the staged format cannot collapse yet, and not only because of approval
 
 The plan assumed slice 3 would let the materializer read current_records,

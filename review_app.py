@@ -166,6 +166,33 @@ def view_flags_queue(conn):
                           batch_id=change["batch_id"])
                 st.success(f"Act #{act}: rejected. Current value unchanged.")
 
+    # ---- overrides whose evidence moved: back in front of a person ----
+    stale = queue.get("stale_overrides") or []
+    if stale:
+        st.markdown(f"### Overrides needing re-review ({len(stale)})")
+    for i, ovr in enumerate(stale):
+        with st.container(border=True):
+            st.markdown(f"**{ovr['sku_id']}**  ·  tier override **{ovr['value']}**")
+            st.warning(ovr.get("invalidation_note") or
+                       "the measurements this was decided against have changed")
+            st.caption(f"decided against basis: {ovr.get('basis')}")
+            rev = st.text_input("Reviewer", key=f"sr{i}")
+            rsn = st.selectbox("Reason code", REASON_CODES, key=f"ss{i}")
+            keep, drop = st.columns(2)
+            if keep.button("Reaffirm override", key=f"sk{i}", disabled=not rev):
+                act = rs.record_act(conn, "approve", rev, 1, rsn,
+                                    f"reaffirmed tier override {ovr['sku_id']}",
+                                    ovr.get("batch_id"))
+                rs.approve_change(conn, ovr["id"], rev, rsn, act)
+                st.success(f"Act #{act}: override reaffirmed against the new basis.")
+            if drop.button("Withdraw override", key=f"sd{i}", disabled=not rev):
+                act = rs.record_act(conn, "reject", rev, 1, rsn,
+                                    f"withdrew tier override {ovr['sku_id']}",
+                                    ovr.get("batch_id"))
+                rs.reject(conn, ovr["id"], rev, rsn)
+                st.success(f"Act #{act}: withdrawn. The computed tier governs "
+                           f"again.")
+
     # ---- conflict cards: one per SKU-field, never one per file pair ----
     if queue["conflicts"]:
         st.markdown(f"### Conflicts ({len(queue['conflicts'])})")
@@ -314,13 +341,15 @@ def view_approvals(conn):
                         # A reviewer asserting a tier is a human-sourced
                         # observation, so it goes through the same append-only
                         # path as everything else rather than to a side file.
+                        basis = {f: row.get(f) for f in rs.BASIS_FIELDS}
                         oid = rs.record_observation(
                             conn, sku_id=row["sku_id"], field="tier",
                             value=new_tier, source_file="review_app",
                             batch_id=review["thread_id"],
                             effective_at=datetime.now(timezone.utc).isoformat(),
                             effective_at_source=rs.DECLARED,
-                            confidence=row.get("confidence"))
+                            confidence=row.get("confidence"),
+                            kind=rs.KIND_HUMAN, basis=basis)
                         act = rs.record_act(
                             conn, "approve", reviewer_name or "unknown", 1,
                             reason, f"tier override {row['tier']} -> {new_tier}",

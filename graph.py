@@ -25,6 +25,7 @@ from langgraph.graph import StateGraph, START, END
 from langgraph.types import interrupt, Command
 
 import record_store as rs
+import review_queue
 from config import open_checkpointer, describe
 from extractor import extract
 from classifier import validate, classify
@@ -129,6 +130,13 @@ def node_validate(state: IntakeState) -> IntakeState:
 def node_classify(state: IntakeState) -> IntakeState:
     df, cuts = classify(_records_to_df(state["records"]),
                         state.get("boundary_margin", 0.05))
+    # Precedence: a live human tier override outranks the computed tier. One
+    # that has been invalidated by an approved basis change does not.
+    conn = rs.open_store(state.get("record_store_path") or str(rs.DEFAULT_STORE))
+    try:
+        df = review_queue.apply_tier_precedence(df, conn)
+    finally:
+        conn.close()
     return {"records": _df_to_records(df), "velocity_cuts": cuts}
 
 

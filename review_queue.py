@@ -101,6 +101,63 @@ def open_conflicts(conn, batch_id=None):
     return out
 
 
+def invalidated_overrides(conn):
+    """Human tier overrides sent back for re-review because the measurements
+    they were decided against changed.
+
+    They are proposed again rather than rejected: a person decided once and a
+    person decides again. Nothing here silently persists past its evidence and
+    nothing here is thrown away on the machine's own authority.
+    """
+    sql = """
+        SELECT s.*, e.reason_code AS invalidation_reason, e.note AS invalidation_note,
+               e.decided_at AS invalidated_at, e.act_id AS invalidating_act
+          FROM observation_status s
+          JOIN observation_events e ON e.id = s.event_id
+         WHERE s.kind = ? AND s.status = ? AND e.reason_code = ?
+      ORDER BY s.sku_id
+    """
+    return [dict(r) for r in conn.execute(
+        sql, (rs.KIND_HUMAN, rs.STATUS_PROPOSED, rs.REASON_BASIS_CHANGED))]
+
+
+def effective_tier(conn, sku_id, computed_tier):
+    """Precedence: a live human override outranks the computed tier.
+
+    Invalidated or absent, the computed tier wins. Returns
+    (tier, source) where source is human_override or computed.
+    """
+    override = rs.live_tier_override(conn, sku_id)
+    if override and override.get("value"):
+        return override["value"], "human_override"
+    return computed_tier, "computed"
+
+
+def apply_tier_precedence(df, conn):
+    """Apply the precedence rule across a staged frame.
+
+    Adds tier_source so the staged output says which authority decided, rather
+    than presenting a human judgement and a computed one as the same thing.
+    """
+    if df.empty or "sku_id" not in df.columns:
+        return df
+    df = df.copy()
+    tiers, sources = [], []
+    for _, row in df.iterrows():
+        tier, source = effective_tier(conn, str(row.get("sku_id")),
+                                      row.get("tier"))
+        tiers.append(tier)
+        sources.append(source)
+    df["tier"] = tiers
+    df["tier_source"] = sources
+    if "handling_group" in df.columns and "velocity_band" in df.columns:
+        # handling_group is derived from tier, so it follows the override
+        df["handling_group"] = [
+            f"{t} / {v}" if t and v else None
+            for t, v in zip(df["tier"], df["velocity_band"])]
+    return df
+
+
 def flag_queue(conn, cfg=None, batch_id=None):
     """The flags queue: group cards, individual cards, conflict cards.
 
@@ -158,6 +215,7 @@ def flag_queue(conn, cfg=None, batch_id=None):
     return {"groups": group_cards,
             "individual": split["individual"],
             "conflicts": conflicts,
+            "stale_overrides": invalidated_overrides(conn),
             "tolerance_config_version": split["tolerance_config_version"]}
 
 

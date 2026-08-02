@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import pandas as pd
 import record_store as rs
+import review_queue
 from extractor import extract
 from classifier import validate, classify
 
@@ -87,6 +88,12 @@ def run(boundary_margin=0.05, incoming=INCOMING, staged=STAGED,
     # ---- Classify ----
     all_rows, cuts = classify(all_rows, boundary_margin)
     log["velocity_cuts"] = cuts
+    # Precedence: a live human tier override outranks the computed tier.
+    conn = rs.open_store(record_store_path or rs.DEFAULT_STORE)
+    try:
+        all_rows = review_queue.apply_tier_precedence(all_rows, conn)
+    finally:
+        conn.close()
 
     # ---- Stage ----
     staged_path = staged / "staged_review.csv"

@@ -42,6 +42,16 @@ EFFECTIVE_AT_SOURCES = (DECLARED, DECLARED_INFERRED, ASSUMED_MTIME)
 DMY = "dmy"   # day first, 03/04/2026 is 3 April
 MDY = "mdy"   # month first, 03/04/2026 is 4 March
 
+KIND_SOURCE = "source_derived"
+KIND_HUMAN = "human_declared"
+KINDS = (KIND_SOURCE, KIND_HUMAN)
+
+# The measurements a tier judgement rests on. An approved change to any of
+# these puts a human tier override back in front of a person.
+BASIS_FIELDS = ("unit_weight_lb", "unit_length_in", "unit_width_in",
+                "unit_height_in")
+TIER_FIELD = "tier"
+
 # Rejections and supersessions are overrides of what the data or the clock
 # says, so the spec requires a reason code on both.
 REASON_REQUIRED = (STATUS_REJECTED, STATUS_SUPERSEDED)
@@ -64,7 +74,15 @@ CREATE TABLE IF NOT EXISTS observations (
     effective_at_source TEXT NOT NULL
         CHECK (effective_at_source IN
                ('declared','declared_inferred_convention','assumed_mtime')),
-    batch_id            TEXT NOT NULL
+    batch_id            TEXT NOT NULL,
+    -- Where the value came from. A reviewer asserting a tier is not the same
+    -- kind of fact as a vendor file stating a weight, and the difference has
+    -- to survive in the data rather than in a convention.
+    kind                TEXT NOT NULL DEFAULT 'source_derived'
+        CHECK (kind IN ('source_derived','human_declared')),
+    -- For a human_declared value: the measurements it was decided against,
+    -- as JSON. This is what makes the override falsifiable later.
+    basis               TEXT
 );
 
 -- One row per human act. A bulk approval of 800 fields writes 800 events and
@@ -148,7 +166,8 @@ DROP VIEW IF EXISTS observation_status;
 CREATE VIEW observation_status AS
 SELECT o.*,
        e.id AS event_id, e.status, e.decided_by, e.decided_at,
-       e.reason_code, e.note, e.act_id, e.tolerance_config_version
+       e.reason_code, e.note, e.act_id, e.tolerance_config_version,
+       o.kind AS observation_kind
 FROM observations o
 JOIN observation_events e
   ON e.id = (SELECT id FROM observation_events
@@ -325,6 +344,15 @@ def _migrate(conn):
         if name not in existing:
             conn.execute(
                 f"ALTER TABLE observation_events ADD COLUMN {name} {decl}")
+    # NOT NULL with a default backfills existing rows in place. The CHECK on
+    # kind only exists on stores created fresh, since SQLite cannot add one
+    # to an existing table; the function layer enforces it either way.
+    obs_cols = {r["name"] for r in conn.execute("PRAGMA table_info(observations)")}
+    if "kind" not in obs_cols:
+        conn.execute("ALTER TABLE observations ADD COLUMN kind TEXT NOT NULL "
+                     "DEFAULT 'source_derived'")
+    if "basis" not in obs_cols:
+        conn.execute("ALTER TABLE observations ADD COLUMN basis TEXT")
 
 
 def init_schema(conn):
@@ -348,7 +376,8 @@ def open_store(path=DEFAULT_STORE):
 def record_observation(conn, sku_id, field, value, source_file, batch_id,
                        effective_at, effective_at_source,
                        source_cell=None, conversion_applied=None,
-                       confidence=None, observed_at=None):
+                       confidence=None, observed_at=None,
+                       kind=KIND_SOURCE, basis=None):
     """Append one observed fact and its automatic 'proposed' event.
 
     effective_at and effective_at_source come from resolve_effective_at; they
@@ -357,17 +386,24 @@ def record_observation(conn, sku_id, field, value, source_file, batch_id,
     """
     if effective_at_source not in EFFECTIVE_AT_SOURCES:
         raise ValueError(f"unknown effective_at_source: {effective_at_source!r}")
+    if kind not in KINDS:
+        raise ValueError(f"unknown observation kind: {kind!r}")
+    if kind == KIND_HUMAN and basis is None:
+        raise ValueError(
+            "a human_declared observation must carry the basis it was decided "
+            "against, or it cannot be invalidated when that basis changes")
     with conn:
         cur = conn.execute(
             """INSERT INTO observations
                (sku_id, field, value, value_num, source_file, source_cell,
                 conversion_applied, confidence, observed_at, effective_at,
-                effective_at_source, batch_id)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                effective_at_source, batch_id, kind, basis)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (sku_id, field, None if value is None else str(value),
              _to_num(value), source_file, source_cell, conversion_applied,
              confidence, observed_at or _now(), effective_at,
-             effective_at_source, batch_id))
+             effective_at_source, batch_id, kind,
+             None if basis is None else json.dumps(basis, sort_keys=True)))
         obs_id = cur.lastrowid
         conn.execute(
             """INSERT INTO observation_events
@@ -419,8 +455,61 @@ def supersede(conn, observation_id, reviewer, reason_code,
 
 # ---------------- acts: one human decision, many members ----------------
 
-# Machine-generated consequence of a human approval, not a decision of its own.
+# Machine-generated consequences of a human approval, not decisions of their own.
 REASON_SUPERSEDED_BY_APPROVAL = "superseded_by_approval"
+REASON_BASIS_CHANGED = "basis_changed"
+
+
+def live_tier_override(conn, sku_id):
+    """The approved human tier override for a SKU, or None.
+
+    Only an approved one counts. Invalidation demotes a stale override back to
+    proposed, so 'live' needs no extra freshness check here.
+    """
+    row = conn.execute(
+        """SELECT * FROM observation_status
+            WHERE sku_id = ? AND field = ? AND kind = ? AND status = ?
+         ORDER BY id DESC LIMIT 1""",
+        (sku_id, TIER_FIELD, KIND_HUMAN, STATUS_APPROVED)).fetchone()
+    return dict(row) if row else None
+
+
+def _invalidate_dependent_overrides(conn, sku_id, field, new_value, reviewer,
+                                    act_id=None, batch_id=None):
+    """An approved change to a basis field puts dependent tier overrides back
+    in the queue. A human judgement never silently outlives its evidence.
+
+    The basis snapshot decides: if the approved value matches what the
+    override was decided against, nothing changed and the override stands. No
+    snapshot means the claim cannot be checked, so it is flagged.
+    """
+    if field not in BASIS_FIELDS:
+        return []
+    override = live_tier_override(conn, sku_id)
+    if override is None:
+        return []
+
+    basis = None
+    if override.get("basis"):
+        try:
+            basis = json.loads(override["basis"])
+        except (TypeError, ValueError):
+            basis = None
+    if basis is not None and field in basis:
+        try:
+            if float(basis[field]) == float(new_value):
+                return []  # the evidence it was decided against is unchanged
+        except (TypeError, ValueError):
+            pass
+
+    # Re-proposing, not rejecting: the reviewer decides again, we do not
+    # decide for them by throwing their judgement away.
+    _append_event(conn, override["id"], STATUS_PROPOSED, reviewer,
+                  REASON_BASIS_CHANGED, batch_id,
+                  f"basis field {field} approved as {new_value}; "
+                  f"override decided against {basis.get(field) if basis else 'unknown basis'}",
+                  act_id)
+    return [override["id"]]
 
 
 def record_act(conn, kind, reviewer, member_count, reason_code=None,
@@ -458,7 +547,7 @@ def approve_change(conn, observation_id, reviewer, reason_code=None,
     having to re-derive it from dates.
     """
     target = conn.execute(
-        "SELECT sku_id, field FROM observations WHERE id = ?",
+        "SELECT sku_id, field, value FROM observations WHERE id = ?",
         (observation_id,)).fetchone()
     if target is None:
         raise ValueError(f"no observation {observation_id}")
@@ -471,6 +560,8 @@ def approve_change(conn, observation_id, reviewer, reason_code=None,
                       REASON_SUPERSEDED_BY_APPROVAL, batch_id,
                       f"superseded by observation {observation_id}", act_id,
                       tolerance_config_version)
+    _invalidate_dependent_overrides(conn, target["sku_id"], target["field"],
+                                    target["value"], reviewer, act_id, batch_id)
     return act_id
 
 
