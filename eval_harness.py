@@ -265,4 +265,8 @@ def report(runner="pipeline"):
 
 if __name__ == "__main__":
     runner = "graph" if "--graph" in sys.argv else "pipeline"
-    report(runner)
+    combined = report(runner)
+    # A failing gate must fail the process. Without this CI goes green on a
+    # red gate, which is worse than no CI: it looks like verification while
+    # enforcing nothing.
+    sys.exit(0 if combined["pass"] else 1)

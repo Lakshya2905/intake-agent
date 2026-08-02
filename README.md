@@ -65,6 +65,9 @@ Current output:
   SHIP GATE: PASS
 ```
 
+The same command runs in CI on every push and pull request, on both runners
+and pinned dependencies. A red gate fails the build.
+
 The headline is never one number. Overall tier accuracy and NEAR-BOUNDARY tier
 accuracy are always reported side by side, because a model that is 100 percent
 overall and weak on the tail is not safe, it is lucky.
@@ -143,6 +146,5 @@ Stated plainly, because the numbers above are only worth what the caveats say.
   rendering, unit label. Anything more is a contract schema version bump.
 - **Staged output is one row per observed record**, not per SKU. Collapsing it
   is gated on conflicts being resolved, not merely on approval existing.
-- **No CI.** The gate runs locally. Nothing enforces it on push.
 - **`pipeline.py` is a legacy runner** kept so the LangGraph port has something
   to be compared against.

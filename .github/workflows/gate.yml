@@ -1,0 +1,35 @@
+name: ship gate
+
+# The same command a developer runs locally, run on every push and pull
+# request. It covers both frozen eval sets and the record store invariants.
+# A failing gate fails the build: eval_harness.py exits non-zero when the
+# ship gate does not pass.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-langgraph.txt
+
+      # The graph runner is the canonical gate named in CLAUDE.md.
+      - name: Ship gate, graph runner
+        run: python eval_harness.py --graph
+
+      # docs/record_store_spec.md requires the harness to pass on both
+      # runners. A merge step that only works in one is not a comparison.
+      - name: Ship gate, pipeline runner
+        run: python eval_harness.py
