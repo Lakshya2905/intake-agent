@@ -4,3 +4,9 @@ data/staged*/
 data/*.db
 eval/staged*/
 eval/v2/staged*/
+
+# Generated renders (graph diagrams and the like). Regenerated from code, so
+# same class as staged output. Anchored to the repo root, which is where they
+# get dropped ad hoc, so a deliberately committed image under docs/ still works.
+/*.png
+renders/
