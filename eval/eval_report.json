@@ -17,12 +17,12 @@
     "abstention_correctness_boundary": 1.0,
     "block_correctness": 1.0,
     "abstention_correctness_unitless": 0.0,
-    "conflict_surfacing_recall": 0.0,
+    "conflict_surfacing_recall": 1.0,
     "n_conflict_groups": 3,
     "pass": true
   },
   "storage": {
-    "tests_run": 41,
+    "tests_run": 56,
     "tests_failed": 0,
     "storage_invariants": 1.0,
     "failures": [],

@@ -35,6 +35,10 @@ FLOORS_V2 = {
     "classify_accuracy": 0.95,
     "abstention_correctness_boundary": 0.95,
     "block_correctness": 0.95,
+    # Promoted out of the known-gap block when the merge node landed and the
+    # metric moved from its 0.00 freeze baseline to 1.00 on both runners.
+    # Floor per the acceptance condition in docs/record_store_spec.md.
+    "conflict_surfacing_recall": 0.95,
 }
 
 CEILINGS_V2 = {
@@ -54,7 +58,6 @@ FLOORS_STORAGE = {
 # They exist to make the gap measurable and to make a regression loud.
 KNOWN_GAP_BASELINES = {
     "abstention_correctness_unitless": 0.0,   # drives: unit-ambiguity detection
-    "conflict_surfacing_recall": 0.0,         # drives: ADR-002 Decision 1
 }
 
 
@@ -81,12 +84,21 @@ def verify_frozen():
 def _stage(base, runner, thread_suffix):
     """Run the chosen runner over a set's incoming dir, return staged frame."""
     staged_dir = base / ("staged_graph" if runner == "graph" else "staged")
+    staged_dir.mkdir(parents=True, exist_ok=True)
+    # The eval record store is a throwaway fixture, not the production ledger:
+    # removed each run so the gate is reproducible rather than accumulating
+    # observations from previous runs.
+    store = staged_dir / "records.db"
+    store.unlink(missing_ok=True)
+    thread = f"eval-{thread_suffix}"
     if runner == "graph":
         from graph import run_graph
-        run_graph(base / "incoming", staged_dir, thread_id=f"eval-{thread_suffix}",
-                  auto_approve={"approved": False, "reviewer": "eval-harness"})
+        run_graph(base / "incoming", staged_dir, thread_id=thread,
+                  auto_approve={"approved": False, "reviewer": "eval-harness"},
+                  record_store_path=store)
     else:
-        run(incoming=base / "incoming", staged=staged_dir)
+        run(incoming=base / "incoming", staged=staged_dir,
+            record_store_path=store, batch_id=thread)
     return pd.read_csv(staged_dir / "staged_review.csv")
 
 
@@ -220,6 +232,7 @@ def report(runner="pipeline"):
     print(f"  abstention correctness, BOUNDARY:    {r2['abstention_correctness_boundary']:.1%}   floor 95%  <- family (a)")
     print(f"  false abstention rate (controls):    {r2['false_abstention_rate']:.1%}   ceiling 5%")
     print(f"  block correctness:                   {r2['block_correctness']:.1%}   floor 95%")
+    print(f"  conflict surfacing recall:           {r2['conflict_surfacing_recall']:.1%}   floor 95%  <- family (c), n={r2['n_conflict_groups']} groups")
 
     print("\n  --- KNOWN GAPS (non-gating, cannot silently regress) ---")
     for name, baseline in KNOWN_GAP_BASELINES.items():

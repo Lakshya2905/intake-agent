@@ -399,6 +399,145 @@ def field_history(conn, sku_id, field):
         (sku_id, field)).fetchall()
 
 
+# ---------------- batch ingest and conflict detection ----------------
+
+# Header variants for a declared "as of" date. Kept here rather than in
+# schema.py because it drives provenance, not canonical field mapping.
+AS_OF_SYNONYMS = ("as of", "as of date", "as_of", "as_of_date", "data date",
+                  "data_date", "effective date", "effective_at", "valid from",
+                  "snapshot date", "extract date", "report date")
+
+# Fields worth keeping observations for. Provenance rides on the value, so
+# this is every canonical field the extractor can produce.
+OBSERVED_FIELDS = ("unit_weight_lb", "unit_length_in", "unit_width_in",
+                   "unit_height_in", "units_per_case", "case_weight_lb",
+                   "cases_per_pallet", "monthly_outbound", "storage_sqft",
+                   "temp_requirement", "hazmat_flag", "description")
+
+
+def find_as_of_column(columns):
+    """The declared data-date column, or None. Exact-ish match only: guessing
+    which column is a date is how you end up dating records by a ship date."""
+    for col in columns:
+        norm = re.sub(r"[^a-z0-9 ]", " ", str(col).lower()).strip()
+        norm = re.sub(r"\s+", " ", norm)
+        if norm in AS_OF_SYNONYMS:
+            return col
+    return None
+
+
+def file_effective_at(df, source_path):
+    """Resolve one file's effective_at once, using its own rows as evidence.
+
+    Returns (iso_utc, effective_at_source). The convention is inferred across
+    the whole column, so an ambiguous row is read the way its unambiguous
+    neighbours are.
+    """
+    col = find_as_of_column(df.columns) if df is not None else None
+    if col is None:
+        return resolve_effective_at(None, source_path)
+    values = [v for v in df[col].tolist()]
+    convention, _reason = infer_date_convention(values)
+    first = next((v for v in values if str(v).strip().lower() not in _NULLISH),
+                 None)
+    return resolve_effective_at(first, source_path, convention=convention)
+
+
+def record_batch(conn, records, batch_id, effective_at_by_file):
+    """Write one observation per (record, field) present, plus its automatic
+    proposed event. Bulk path: one transaction for the whole batch.
+
+    records: canonical dicts carrying sku_id and source_file.
+    effective_at_by_file: {source_file: (iso, effective_at_source)}
+    """
+    now = _now()
+    rows = []
+    for rec in records:
+        sku = rec.get("sku_id")
+        if sku is None or str(sku).strip() == "":
+            continue  # no identity, nothing to attach an observation to
+        source_file = rec.get("source_file")
+        eff, eff_src = effective_at_by_file.get(
+            source_file, (now, ASSUMED_MTIME))
+        for field in OBSERVED_FIELDS:
+            if field not in rec:
+                continue
+            value = rec[field]
+            if value is None or (isinstance(value, float) and value != value):
+                continue  # absent stays absent; never invent a value
+            rows.append((str(sku), field, str(value), _to_num(value),
+                         source_file, None, None, None, now, eff, eff_src,
+                         batch_id))
+    if not rows:
+        return 0
+    with conn:
+        conn.executemany(
+            """INSERT INTO observations
+               (sku_id, field, value, value_num, source_file, source_cell,
+                conversion_applied, confidence, observed_at, effective_at,
+                effective_at_source, batch_id)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
+        # every new observation gets its proposed event, in one statement
+        conn.execute(
+            """INSERT INTO observation_events
+                   (observation_id, status, decided_by, decided_at, batch_id)
+               SELECT o.id, ?, NULL, ?, o.batch_id
+                 FROM observations o
+                WHERE o.batch_id = ?
+                  AND NOT EXISTS (SELECT 1 FROM observation_events e
+                                   WHERE e.observation_id = o.id)""",
+            (STATUS_PROPOSED, now, batch_id))
+    return len(rows)
+
+
+def detect_conflicts(conn, batch_id):
+    """SKU-fields observed with more than one distinct value in this batch.
+
+    Returns {(sku_id, field): [values]}. Scoped to the batch: a value that
+    disagrees with a previously APPROVED record is a proposed change, which is
+    a different card and a later slice.
+    """
+    sql = """
+        SELECT sku_id, field, GROUP_CONCAT(DISTINCT value) AS vals
+          FROM observations
+         WHERE batch_id = ? AND value IS NOT NULL
+      GROUP BY sku_id, field
+        HAVING COUNT(DISTINCT value) > 1
+    """
+    out = {}
+    for row in conn.execute(sql, (batch_id,)):
+        out[(row["sku_id"], row["field"])] = sorted(row["vals"].split(","))
+    return out
+
+
+def annotate_conflicts(df, conflicts):
+    """Append conflict:<field> to validation_flags for conflicted SKUs.
+
+    Flags, never fixes: both disagreeing values stay in the staged output and
+    neither is chosen. Every row of a conflicted SKU is marked, so a reviewer
+    landing on either one is told the other exists.
+    """
+    if df.empty or not conflicts:
+        return df
+    by_sku = {}
+    for (sku, field) in conflicts:
+        by_sku.setdefault(str(sku), []).append(field)
+    df = df.copy()
+    if "validation_flags" not in df.columns:
+        df["validation_flags"] = ""
+
+    def mark(row):
+        existing = row.get("validation_flags") or ""
+        fields = by_sku.get(str(row.get("sku_id")))
+        if not fields:
+            return existing
+        added = ";".join(f"conflict:{f}" for f in sorted(fields))
+        return f"{existing};{added}" if existing else added
+
+    df["validation_flags"] = df.apply(mark, axis=1)
+    return df
+
+
 def event_log(conn, observation_id):
     """The full append-only decision trail for one observation, oldest first."""
     return conn.execute(

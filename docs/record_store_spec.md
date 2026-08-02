@@ -138,6 +138,28 @@ training signal.
 - The submitter continues to be the single write path to downstream, behind
   the human gate. Downstream consumers read approved current records only.
 
+### Merge slice as built, 2026-08-02
+
+- The merge node writes observations and computes conflict status. Nothing is
+  approved, so current_records is legitimately EMPTY during a run and the
+  materializer cannot read from it yet. The graph keeps flowing the extracted
+  rows, annotated with conflict flags, exactly as the transition clause
+  allows. Auto-approving to make the store readable would have broken the one
+  rule this spec is built on, so it was not done.
+- staged_review.csv therefore stays one row per observed record rather than
+  one row per current record. Both disagreeing values remain visible and
+  neither is chosen. Collapsing to current records belongs to the dashboard
+  slice, once approval exists to make a record current, and will need the v2
+  scorer's join reviewed at that point.
+- Conflicts are scoped to the batch. A value disagreeing with a previously
+  APPROVED record is a proposed change, which is a different card and a later
+  slice.
+- The same merge step was added to pipeline.py. Acceptance requires both
+  runners to pass, and a legacy runner that skips the merge stops being a
+  comparison.
+- effective_at is resolved once per file at ingest, while the raw frame and
+  the file are both in hand.
+
 ## Acceptance
 
 - conflict_surfacing_recall (eval v2, family c) moves from 0.00 baseline to

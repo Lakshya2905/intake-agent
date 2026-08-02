@@ -24,6 +24,7 @@ import pandas as pd
 from langgraph.graph import StateGraph, START, END
 from langgraph.types import interrupt, Command
 
+import record_store as rs
 from config import open_checkpointer, describe
 from extractor import extract
 from classifier import validate, classify
@@ -40,6 +41,11 @@ class IntakeState(TypedDict, total=False):
     exceptions: list     # [{file, reason, action}] exception lane
     records: list        # canonical rows incl. confidence, flags, provenance
     mapping_reports: list
+    record_store_path: str
+    batch_id: str
+    effective_at_by_file: dict   # {source_file: [iso, effective_at_source]}
+    conflicts: dict              # {"sku_id|field": [disagreeing values]}
+    observations_written: int
     velocity_cuts: dict
     staged_summary: dict
     review_decision: dict     # {approved, reviewer, at}
@@ -58,6 +64,7 @@ def _records_to_df(records: list) -> pd.DataFrame:
 
 def node_ingest_dedupe(state: IntakeState) -> IntakeState:
     seen, files, exceptions, frames, reports = {}, [], [], [], []
+    effective = {}
     for path in sorted(Path(state["incoming_dir"]).iterdir()):
         h = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
         if h in seen:
@@ -73,16 +80,49 @@ def node_ingest_dedupe(state: IntakeState) -> IntakeState:
                                "action": "parked for human attention"})
             continue
         files.append({"name": path.name, "sha16": h, "action": "ingested"})
+        # provenance is resolved while the raw frame and the file are both in
+        # hand: a declared "as of" column wins, the file's own unambiguous
+        # rows settle its date convention, mtime stands in otherwise
+        effective[path.name] = list(rs.file_effective_at(df, path))
         canon, report = extract(df, path.name)
         frames.append(canon)
         reports.append(report)
     records = _df_to_records(pd.concat(frames, ignore_index=True)) if frames else []
-    return {"files": files, "exceptions": exceptions,
-            "records": records, "mapping_reports": reports}
+    return {"files": files, "exceptions": exceptions, "records": records,
+            "mapping_reports": reports, "effective_at_by_file": effective}
+
+
+def node_merge(state: IntakeState) -> IntakeState:
+    """Write this batch to the record store and compute conflict status.
+
+    Nothing is approved here and nothing is chosen between disagreeing values.
+    Observations land as proposed, which is why the current-record view is
+    legitimately empty until a human approves on the dashboard. During the
+    transition the graph keeps flowing the extracted rows; the store is being
+    populated alongside them.
+    """
+    batch_id = state.get("batch_id") or f"batch-{datetime.now(timezone.utc).isoformat()}"
+    store_path = state.get("record_store_path") or str(rs.DEFAULT_STORE)
+    conn = rs.open_store(store_path)
+    try:
+        written = rs.record_batch(conn, state.get("records", []), batch_id,
+                                  {k: tuple(v) for k, v in
+                                   state.get("effective_at_by_file", {}).items()})
+        conflicts = rs.detect_conflicts(conn, batch_id)
+    finally:
+        conn.close()
+    return {"batch_id": batch_id, "observations_written": written,
+            "conflicts": {f"{sku}|{field}": vals
+                          for (sku, field), vals in conflicts.items()}}
 
 
 def node_validate(state: IntakeState) -> IntakeState:
     df = validate(_records_to_df(state["records"]))
+    # conflicts are a validation finding, so they join the flags here rather
+    # than being overwritten by validate()'s fresh computation
+    conflicts = {tuple(k.split("|", 1)): v
+                 for k, v in (state.get("conflicts") or {}).items()}
+    df = rs.annotate_conflicts(df, conflicts)
     return {"records": _df_to_records(df)}
 
 
@@ -144,7 +184,7 @@ def node_submit(state: IntakeState) -> IntakeState:
 
 
 def route_after_ingest(state: IntakeState) -> str:
-    return "validate" if state.get("records") else END
+    return "merge" if state.get("records") else END
 
 
 # ---------------- Graph assembly ----------------
@@ -152,6 +192,7 @@ def route_after_ingest(state: IntakeState) -> str:
 def build_graph(checkpointer=None):
     g = StateGraph(IntakeState)
     g.add_node("ingest_dedupe", node_ingest_dedupe)
+    g.add_node("merge", node_merge)
     g.add_node("validate", node_validate)
     g.add_node("classify", node_classify)
     g.add_node("stage", node_stage)
@@ -159,7 +200,8 @@ def build_graph(checkpointer=None):
     g.add_node("submit", node_submit)
     g.add_edge(START, "ingest_dedupe")
     g.add_conditional_edges("ingest_dedupe", route_after_ingest,
-                            {"validate": "validate", END: END})
+                            {"merge": "merge", END: END})
+    g.add_edge("merge", "validate")
     g.add_edge("validate", "classify")
     g.add_edge("classify", "stage")
     g.add_edge("stage", "review_gate")
@@ -168,17 +210,21 @@ def build_graph(checkpointer=None):
     return g.compile(checkpointer=checkpointer)
 
 
-def _invoke(checkpointer, incoming, staged, thread_id, auto_approve):
+def _invoke(checkpointer, incoming, staged, thread_id, auto_approve,
+            record_store_path=None):
     app = build_graph(checkpointer)
     cfg = {"configurable": {"thread_id": thread_id}}
     result = app.invoke({"incoming_dir": str(incoming), "staged_dir": str(staged),
-                         "boundary_margin": 0.05}, cfg)
+                         "boundary_margin": 0.05, "batch_id": thread_id,
+                         "record_store_path": str(record_store_path
+                                                  or rs.DEFAULT_STORE)}, cfg)
     if "__interrupt__" in result and auto_approve is not None:
         result = app.invoke(Command(resume=auto_approve), cfg)
     return app, cfg, result
 
 
-def run_graph(incoming, staged, thread_id=None, auto_approve=None, checkpointer=None):
+def run_graph(incoming, staged, thread_id=None, auto_approve=None,
+              checkpointer=None, record_store_path=None):
     """Run a batch. Halts at the review gate; if auto_approve is provided
     (e.g. for evals), resumes immediately with that decision.
 
@@ -188,9 +234,11 @@ def run_graph(incoming, staged, thread_id=None, auto_approve=None, checkpointer=
     """
     thread_id = thread_id or f"batch-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
     if checkpointer is not None:
-        return _invoke(checkpointer, incoming, staged, thread_id, auto_approve)
+        return _invoke(checkpointer, incoming, staged, thread_id, auto_approve,
+                       record_store_path)
     with open_checkpointer() as ckpt:
-        return _invoke(ckpt, incoming, staged, thread_id, auto_approve)
+        return _invoke(ckpt, incoming, staged, thread_id, auto_approve,
+                       record_store_path)
 
 
 if __name__ == "__main__":

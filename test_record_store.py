@@ -402,5 +402,131 @@ class CurrentRecordTest(StoreTest):
                          [rs.STATUS_APPROVED, rs.STATUS_SUPERSEDED])
 
 
+# ---------------- 4. batch ingest and conflict detection ----------------
+
+class BatchAndConflictTest(StoreTest):
+    EFF = {"a.csv": (MAR, rs.DECLARED), "b.csv": (JAN, rs.ASSUMED_MTIME)}
+
+    def rec(self, sku, weight, source):
+        return {"sku_id": sku, "unit_weight_lb": weight,
+                "unit_length_in": 12.0, "source_file": source}
+
+    def test_batch_writes_one_observation_per_present_field(self):
+        n = rs.record_batch(self.conn, [self.rec("S1", 19.6, "a.csv")],
+                            "batch-1", self.EFF)
+        self.assertEqual(n, 2)  # weight and length, not source_file
+        rows = self.conn.execute("SELECT field FROM observations").fetchall()
+        self.assertEqual(sorted(r["field"] for r in rows),
+                         ["unit_length_in", "unit_weight_lb"])
+
+    def test_every_observation_gets_its_proposed_event(self):
+        rs.record_batch(self.conn, [self.rec("S1", 19.6, "a.csv")],
+                        "batch-1", self.EFF)
+        counts = self.conn.execute(
+            "SELECT COUNT(*) c FROM observations o WHERE NOT EXISTS "
+            "(SELECT 1 FROM observation_events e WHERE e.observation_id=o.id)"
+        ).fetchone()
+        self.assertEqual(counts["c"], 0)
+
+    def test_absent_values_are_never_invented(self):
+        rec = {"sku_id": "S1", "unit_weight_lb": None,
+               "unit_length_in": float("nan"), "source_file": "a.csv"}
+        self.assertEqual(rs.record_batch(self.conn, [rec], "b1", self.EFF), 0)
+
+    def test_rows_without_identity_are_skipped(self):
+        rec = {"sku_id": None, "unit_weight_lb": 19.6, "source_file": "a.csv"}
+        self.assertEqual(rs.record_batch(self.conn, [rec], "b1", self.EFF), 0)
+
+    def test_provenance_rides_from_the_file_map(self):
+        rs.record_batch(self.conn, [self.rec("S1", 19.6, "a.csv"),
+                                    self.rec("S2", 20.4, "b.csv")],
+                        "b1", self.EFF)
+        got = {r["source_file"]: r["effective_at_source"] for r in
+               self.conn.execute("SELECT DISTINCT source_file, "
+                                 "effective_at_source FROM observations")}
+        self.assertEqual(got, {"a.csv": rs.DECLARED, "b.csv": rs.ASSUMED_MTIME})
+
+    def test_conflict_detected_across_two_files(self):
+        rs.record_batch(self.conn, [self.rec("S1", 19.6, "a.csv"),
+                                    self.rec("S1", 20.4, "b.csv")],
+                        "b1", self.EFF)
+        conflicts = rs.detect_conflicts(self.conn, "b1")
+        self.assertIn(("S1", "unit_weight_lb"), conflicts)
+        self.assertEqual(conflicts[("S1", "unit_weight_lb")], ["19.6", "20.4"])
+        # the agreeing field is not a conflict
+        self.assertNotIn(("S1", "unit_length_in"), conflicts)
+
+    def test_agreeing_duplicates_are_not_conflicts(self):
+        rs.record_batch(self.conn, [self.rec("S1", 19.6, "a.csv"),
+                                    self.rec("S1", 19.6, "b.csv")],
+                        "b1", self.EFF)
+        self.assertEqual(rs.detect_conflicts(self.conn, "b1"), {})
+
+    def test_conflicts_are_scoped_to_their_batch(self):
+        rs.record_batch(self.conn, [self.rec("S1", 19.6, "a.csv")],
+                        "b1", self.EFF)
+        rs.record_batch(self.conn, [self.rec("S1", 20.4, "b.csv")],
+                        "b2", self.EFF)
+        self.assertEqual(rs.detect_conflicts(self.conn, "b1"), {})
+        self.assertEqual(rs.detect_conflicts(self.conn, "b2"), {})
+
+    def test_annotation_marks_every_row_of_a_conflicted_sku(self):
+        import pandas as pd
+        df = pd.DataFrame([
+            {"sku_id": "S1", "validation_flags": "", "source_file": "a.csv"},
+            {"sku_id": "S1", "validation_flags": "", "source_file": "b.csv"},
+            {"sku_id": "S2", "validation_flags": "", "source_file": "a.csv"}])
+        out = rs.annotate_conflicts(df, {("S1", "unit_weight_lb"): ["19.6", "20.4"]})
+        self.assertEqual(list(out["validation_flags"]),
+                         ["conflict:unit_weight_lb", "conflict:unit_weight_lb", ""])
+
+    def test_annotation_preserves_existing_flags(self):
+        import pandas as pd
+        df = pd.DataFrame([{"sku_id": "S1",
+                            "validation_flags": "missing:monthly_outbound"}])
+        out = rs.annotate_conflicts(df, {("S1", "unit_weight_lb"): ["1", "2"]})
+        self.assertEqual(out["validation_flags"][0],
+                         "missing:monthly_outbound;conflict:unit_weight_lb")
+
+    def test_conflict_flagging_never_picks_a_value(self):
+        # both values remain observations; nothing is superseded or approved
+        rs.record_batch(self.conn, [self.rec("S1", 19.6, "a.csv"),
+                                    self.rec("S1", 20.4, "b.csv")],
+                        "b1", self.EFF)
+        statuses = [r["status"] for r in self.conn.execute(
+            "SELECT status FROM observation_status WHERE field='unit_weight_lb'")]
+        self.assertEqual(statuses, [rs.STATUS_PROPOSED, rs.STATUS_PROPOSED])
+        self.assertEqual(rs.current_records(self.conn), [])
+
+
+class AsOfColumnTest(unittest.TestCase):
+    def test_recognized_headers(self):
+        for header in ("As Of", "as_of_date", "Data Date", "Effective Date",
+                       "Snapshot Date"):
+            self.assertEqual(rs.find_as_of_column(["sku", header]), header)
+
+    def test_unrelated_date_columns_are_not_claimed(self):
+        for header in ("Ship Date", "Created", "Due Date", "Birthday"):
+            self.assertIsNone(rs.find_as_of_column(["sku", header]), header)
+
+    def test_file_without_an_as_of_column_falls_back_to_mtime(self):
+        import pandas as pd
+        with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as fh:
+            path = fh.name
+        try:
+            df = pd.DataFrame([{"sku": "S1", "Ship Date": "03/04/2026"}])
+            _, src = rs.file_effective_at(df, path)
+            self.assertEqual(src, rs.ASSUMED_MTIME)
+        finally:
+            os.unlink(path)
+
+    def test_as_of_column_uses_the_files_own_convention(self):
+        import pandas as pd
+        df = pd.DataFrame([{"As Of": "03/04/2026"}, {"As Of": "13/04/2026"}])
+        got, src = rs.file_effective_at(df, "/does/not/exist")
+        self.assertEqual(src, rs.DECLARED_INFERRED)
+        self.assertTrue(got.startswith("2026-04-03"), got)  # 3 April
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

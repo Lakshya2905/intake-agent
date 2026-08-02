@@ -8,6 +8,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 import pandas as pd
+import record_store as rs
 from extractor import extract
 from classifier import validate, classify
 
@@ -27,13 +28,16 @@ def read_any(path):
     return pd.read_csv(path)
 
 
-def run(boundary_margin=0.05, incoming=INCOMING, staged=STAGED):
+def run(boundary_margin=0.05, incoming=INCOMING, staged=STAGED,
+        record_store_path=None, batch_id=None):
     staged = Path(staged)
     staged.mkdir(parents=True, exist_ok=True)
     log = {"run_at": datetime.now(timezone.utc).isoformat(),
            "boundary_margin": boundary_margin, "files": [], "exceptions": []}
     seen_hashes = {}
     frames = []
+    effective = {}
+    batch_id = batch_id or f"pipeline-{datetime.now(timezone.utc).isoformat()}"
 
     for path in sorted(Path(incoming).iterdir()):
         entry = {"file": path.name}
@@ -52,6 +56,7 @@ def run(boundary_margin=0.05, incoming=INCOMING, staged=STAGED):
             log["exceptions"].append({"file": path.name, "reason": str(e),
                                       "action": "parked for human attention"})
             continue
+        effective[path.name] = list(rs.file_effective_at(df, path))
         canon, report = extract(df, path.name)
         entry["mapping_report"] = report
         # ---- Validate ----
@@ -65,6 +70,20 @@ def run(boundary_margin=0.05, incoming=INCOMING, staged=STAGED):
         return
 
     all_rows = pd.concat(frames, ignore_index=True)
+
+    # ---- Merge: record observations, flag conflicts (never resolve them) ----
+    # Mirrors the graph's merge node so this runner stays a real comparison.
+    conn = rs.open_store(record_store_path or rs.DEFAULT_STORE)
+    try:
+        records = json.loads(all_rows.to_json(orient="records"))
+        log["observations_written"] = rs.record_batch(
+            conn, records, batch_id, {k: tuple(v) for k, v in effective.items()})
+        conflicts = rs.detect_conflicts(conn, batch_id)
+    finally:
+        conn.close()
+    all_rows = rs.annotate_conflicts(all_rows, conflicts)
+    log["conflicts"] = {f"{s}|{f}": v for (s, f), v in conflicts.items()}
+
     # ---- Classify ----
     all_rows, cuts = classify(all_rows, boundary_margin)
     log["velocity_cuts"] = cuts
