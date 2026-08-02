@@ -51,11 +51,16 @@ can be approved, never whether approval happens.
 
 ## Storage schema (SQLite, data/records.db)
 
-observations (append-only, nothing ever deleted):
-  sku_id, field, value, source_file, source_cell, conversion_applied,
-  confidence, observed_at, effective_at, effective_at_source
-  (declared | assumed_mtime), status (proposed | approved | rejected |
-  superseded), decided_by, decided_at, reason_code, batch_id
+observations (append-only, nothing ever deleted). Immutable facts:
+  id, sku_id, field, value, value_num, source_file, source_cell,
+  conversion_applied, confidence, observed_at, effective_at,
+  effective_at_source (declared | assumed_mtime), batch_id
+
+observation_events (append-only). Decisions about those facts:
+  id, observation_id, status (proposed | approved | rejected | superseded),
+  decided_by, decided_at, reason_code, batch_id, note
+
+An observation's current status is its latest event.
 
 Current record = view: latest APPROVED observation per sku_id and field.
 A proposed change = an observation in status proposed targeting a field that
@@ -63,6 +68,47 @@ already has an approved value.
 A conflict = two or more proposed observations for the same sku_id and field
 within the open queue, or a proposed value disagreeing with another live
 proposal. One card per sku_id-field regardless of how many sources.
+
+### Deviation from the as-approved schema, approved 2026-08-02
+
+As approved, this was one table carrying both the observed fact (value,
+source_cell, confidence) and the human decision about it (status, decided_by,
+decided_at, reason_code). That contradicted the table's own headline rule:
+approving would have to UPDATE the status column of an existing row, which is
+the mutation the append-only requirement exists to forbid.
+
+Superseding made it plainer. Under one table, retiring a stale value means
+writing a duplicate row of a fact that has not changed, purely to carry a
+different status, so the store would restate a measurement in order to record
+a decision about it.
+
+Facts and decisions therefore live in separate tables. Both are append-only,
+enforced by BEFORE UPDATE and BEFORE DELETE triggers that RAISE(ABORT) on both
+tables, so the guarantee holds against code not yet written rather than
+resting on convention. The view definitions above are unchanged in meaning:
+current record is still the latest approved observation per sku_id and field.
+
+Two columns were added at the same time, both cheap now and requiring a table
+rebuild later, since SQLite cannot alter a CHECK constraint in place:
+- value_num, the parsed numeric alongside the original text, for the tolerance
+  comparisons in the severity rules and for the tier-flip check
+- note on events, and batch_id on events as well as observations, so a bulk
+  approval is reconstructable as a single act
+
+Two CHECK constraints make the review rules structural rather than advisory:
+- every event except proposed carries a non-empty decided_by, so an anonymous
+  approval is impossible even for code that bypasses the function layer
+- rejections and supersessions carry a non-empty reason_code, matching the
+  requirement that overrides always produce training signal
+
+### Decisions outrank dates
+
+Ordering by effective_at governs only which approved observation wins among
+candidates. A superseded observation is not a candidate at all. So when a
+human supersedes A in favour of B and B carries an EARLIER effective_at, B
+becomes current: once a decision exists it governs, and the data date breaks
+ties only among observations no one has ruled on. This is intended and is
+covered by a test.
 
 ## Dashboard (grows out of review_app.py)
 
