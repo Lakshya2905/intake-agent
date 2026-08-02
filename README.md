@@ -1,70 +1,148 @@
-# Document Intake Agent (v1, synthetic)
+# Intake Agent
 
-Generic agent that takes messy inventory data from Excel, CSV, and WMS exports,
-maps it into a canonical schema, classifies SKUs into handling groups
-(size tier x velocity band), and stages everything for human review before
-anything is submitted downstream.
+Takes messy inventory data from Excel, CSV and WMS exports, maps it into a
+canonical schema with per-field provenance and confidence, and classifies each
+SKU into a handling group (size tier x velocity band). It flags rather than
+fixes: anything sitting near a size-tier line, missing a required field, or
+contradicted by another file is routed to a person instead of resolved
+automatically. It is the first agent of a multi-agent supply chain system, and
+every component carries an explicit autonomy level.
 
 Built on synthetic data. No client-specific logic anywhere.
 
-## Run it
+## Quickstart
 
 ```
+git clone https://github.com/Lakshya2905/intake-agent.git
+cd intake-agent
+python3 -m venv venv && source venv/bin/activate
 pip install -r requirements-langgraph.txt   # pinned; do not install unpinned
-python synth_data.py      # generates 4 messy source files (incl. one duplicate)
-python pipeline.py        # ingest -> dedupe -> extract -> validate -> classify -> stage
+
+python synth_data.py          # 4 messy source files, incl. one duplicate
+python pipeline.py            # ingest, extract, validate, classify, stage
 streamlit run review_app.py   # the human review gate
 ```
 
-### Ledger backend
+Python 3.14. SQLite needs no setup; Postgres is opt-in (see Ledger backend).
 
-The action ledger (the LangGraph checkpointer) runs on SQLite by default, which
-is what dev, the demos and the eval harness use. Nothing needs configuring to
-work that way. Production can point it at Postgres instead, so the ledger
-outlives any one machine:
+## Verification
+
+One command runs everything: both frozen eval sets, and the record store
+invariants.
+
+```
+python eval_harness.py --graph
+```
+
+Current output:
+
+```
+===== V1 (frozen set) =====
+  coverage:                      95.7%
+  blocked correctness:           100.0%
+  tier accuracy, overall:        100.0%
+  tier accuracy, NEAR BOUNDARY:  100.0%   <- tail, n=51
+  tier accuracy, clear:          100.0%
+  boundary flag recall (safety): 100.0%
+  false flag rate (noise):       0.0%
+
+===== V2 (adversarial set) =====
+  coverage:                            100.0%
+  classify accuracy (controls):        100.0%   floor 95%
+  abstention correctness, BOUNDARY:    100.0%   floor 95%  <- family (a)
+  false abstention rate (controls):    0.0%   ceiling 5%
+  block correctness:                   100.0%   floor 95%
+  conflict surfacing recall:           100.0%   floor 95%  <- family (c), n=3 groups
+
+  --- KNOWN GAPS (non-gating, cannot silently regress) ---
+  abstention_correctness_unitless: 0.00  KNOWN GAP (baseline 0.00 at v2 freeze)
+
+===== STORAGE INVARIANTS (record store) =====
+  invariant tests passing:             137/137   floor 100%
+
+===== COMBINED =====
+  gating metrics passing: 10/10
+  SHIP GATE: PASS
+```
+
+The headline is never one number. Overall tier accuracy and NEAR-BOUNDARY tier
+accuracy are always reported side by side, because a model that is 100 percent
+overall and weak on the tail is not safe, it is lucky.
+
+## Governance
+
+**Autonomy is explicit per component, not global.**
+
+| Component | Level |
+|---|---|
+| Extract and normalize | executes within limits, every conversion recorded |
+| Classification near a tier line | recommends, confidence 0.50 to 0.75, alternative tier shown |
+| Changes to an existing record | proposes, never applies |
+| Submission downstream | human only |
+
+**Nothing mutates without approval.** The record store is append-only, enforced
+by database triggers rather than convention: approve, reject and supersede all
+append events, and UPDATE or DELETE aborts. Every decision names a reviewer,
+enforced by a CHECK constraint, so an anonymous approval is impossible even for
+code that bypasses the function layer. A bulk approval of 800 within-tolerance
+changes writes one logged act covering its members, so review stays tractable
+at volume without becoming a rubber stamp.
+
+**Two frozen eval sets.** v1 is 185 representative records across three vendor
+conventions. v2 is 24 hand-authored adversarial cases: values rounded onto a
+tier line, unit-less weight headers, and the same SKU carrying different
+weights in two files. Both are hash-verified on every run, so editing them to
+pass is detected rather than silently absorbed.
+
+**One metric is deliberately red.** `abstention_correctness_unitless` sits at
+0.00 against a frozen 0.00 baseline. A file with a bare `WGT` header and no
+unit anywhere is genuinely ambiguous, and the system currently classifies it at
+0.99 confidence instead of abstaining. That is a real capability gap, so it is
+measured, printed on every run, and cannot regress unnoticed. It does not gate,
+because a floor the system cannot meet would either block all work or invite
+someone to lower it.
+
+## Design docs
+
+- [ADR-002](docs/ADR-002.md): record-level truth, ingest adapters, consumer
+  contracts. The why.
+- [eval v2 spec](docs/eval_v2_spec.md): the adversarial set, its metrics and
+  floors, and what each case is testing.
+- [record store spec](docs/record_store_spec.md): append-only observations,
+  the review dashboard, output contracts, and the slice plan.
+
+## Ledger backend
+
+The action ledger runs on SQLite by default. Production can point it at
+Postgres so the ledger outlives one machine:
 
 ```
 export INTAKE_CHECKPOINTER=postgres
 export INTAKE_POSTGRES_URL=postgresql://user:pass@host:5432/intake_ledger
 ```
 
-Both backends implement the same checkpointer interface, so node-level stop,
-ledger reconstruction and the resumable review interrupt behave identically.
-`INTAKE_LEDGER_DB` overrides the SQLite path. An unrecognized backend name is
-an error rather than a silent fallback to SQLite, because a production run
-quietly writing its ledger to a local file is worse than a crash.
+Both implement the same checkpointer interface, so node-level stop, ledger
+reconstruction and the resumable review interrupt behave identically. An
+unrecognized backend name is an error rather than a silent fallback to SQLite.
 
-## What each file is
+## Limits
 
-| File | Pipeline stages | What it does |
-|---|---|---|
-| schema.py | - | Canonical fields, header synonyms, unit conversions |
-| synth_data.py | - | Three vendors, three conventions, near-boundary SKUs planted |
-| extractor.py | 3 | Fuzzy header mapping with confidence per column, unit normalization (kg/cm/mm/annual/weekly to lb/in/monthly) |
-| classifier.py | 4-5 (logic) | Validation (flag, never fix) + tier classification with boundary detection + velocity bands |
-| pipeline.py | 1-5 | Orchestrates, dedupes by file hash, stages output, writes JSON audit log |
-| review_app.py | 6-9 | Review queue sorted by confidence, override with reason codes (Learn signal), submit gate with approver + timestamp |
+Stated plainly, because the numbers above are only worth what the caveats say.
 
-## Autonomy levels, made explicit
-
-- Extract and normalize: **executes within limits** (deterministic, every conversion noted)
-- Classification near tier boundaries: **recommends** (confidence 0.50-0.75, human decides, alt tier shown)
-- Submission: **human only** (v1 constraint, non-negotiable)
-- Path to more: override log accumulates track record; a confidence threshold dial
-  is the phase 2 mechanism, enabled only after accuracy is proven
-
-## Demo results (synthetic run)
-
-210 records from 3 files, 1 duplicate caught and dropped, 100% of headers mapped
-across three naming conventions with zero shared columns names, all unit systems
-converted, 50 records routed to review (planted boundary cases all caught),
-10 blocked on missing required fields.
-
-## Deliberate design choices
-
-- Classification logic lives in plain testable functions, not prompts, so the
-  autonomy claims are verifiable
-- Validation flags, never fixes
-- Unreadable files go to an exception log, never vanish
-- Every override requires a reason code and becomes training signal
-- LLM fallback for unmappable headers is stubbed (extractor.py), off the core path
+- **The review dashboard has no authentication.** Reviewer name is a text
+  field, not an identity. Anyone who can reach the app can approve as anyone.
+  It is a demonstration of the review gate, not a deployable console.
+- **Unit ambiguity is undetected.** See the known gap above.
+- **Synthetic data only.** Every input is generated by `synth_data.py` or
+  hand-authored for the eval sets. Nothing here has met a real vendor file.
+- **Two formats.** xlsx and csv. Fixed-width, XML, EDI and PDF are designed for
+  in ADR-002 and not built.
+- **The LLM fallback for unmappable headers is a stub.** The core path is
+  deterministic on purpose, so autonomy claims stay verifiable in plain code.
+- **Output contracts render three format types**: numeric precision, date
+  rendering, unit label. Anything more is a contract schema version bump.
+- **Staged output is one row per observed record**, not per SKU. Collapsing it
+  is gated on conflicts being resolved, not merely on approval existing.
+- **No CI.** The gate runs locally. Nothing enforces it on push.
+- **`pipeline.py` is a legacy runner** kept so the LangGraph port has something
+  to be compared against.
