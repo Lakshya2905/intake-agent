@@ -1,0 +1,76 @@
+# Output contract: intake format for a warehouse pricing calculator.
+#
+# Config, not code. Adding or changing a target must never need a code change.
+# Format handling covers numeric precision, date rendering and unit label
+# presentation only. Anything beyond that is a contract_schema_version bump,
+# not a new feature bolted onto this file.
+#
+# A unit label is a LABEL. It never converts: intake already normalized to
+# canonical units, and re-stating them here would be a second conversion.
+
+target: warehouse_pricing_calculator
+contract_schema_version: 1
+description: >
+  Per-SKU intake for a third party warehouse pricing calculator. The
+  calculator prices on weight, cube and throughput, so those four fields are
+  required and a record missing any of them cannot be priced at all.
+
+fields:
+  - target_field: SKU
+    source_field: sku_id
+    required: true
+    format: {type: string}
+
+  - target_field: Description
+    source_field: description
+    required: false
+    format: {type: string}
+
+  - target_field: Weight
+    source_field: unit_weight_lb
+    required: true
+    format: {type: number, precision: 2, unit_label: lb}
+
+  - target_field: Length
+    source_field: unit_length_in
+    required: true
+    format: {type: number, precision: 1, unit_label: in}
+
+  - target_field: Width
+    source_field: unit_width_in
+    required: true
+    format: {type: number, precision: 1, unit_label: in}
+
+  - target_field: Height
+    source_field: unit_height_in
+    required: true
+    format: {type: number, precision: 1, unit_label: in}
+
+  - target_field: Monthly Units
+    source_field: monthly_outbound
+    required: true
+    format: {type: number, precision: 0}
+
+  - target_field: Units Per Case
+    source_field: units_per_case
+    required: false
+    format: {type: number, precision: 0}
+
+  # Not in the canonical schema today. It stays in the contract because the
+  # calculator asks for it: optional and unmapped means the column is emitted
+  # with an empty value, which the receiving system can read as "not supplied"
+  # rather than choking on a missing column.
+  - target_field: Storage Class
+    source_field: temp_requirement
+    required: false
+    format: {type: string}
+
+  - target_field: Hazmat
+    source_field: hazmat_flag
+    required: false
+    format: {type: string}
+
+  - target_field: Data As Of
+    source_field: effective_at
+    required: true
+    format: {type: date, pattern: "%Y-%m-%d"}

@@ -367,7 +367,8 @@ def view_approvals(conn):
                             effective_at=datetime.now(timezone.utc).isoformat(),
                             effective_at_source=rs.DECLARED,
                             confidence=row.get("confidence"),
-                            kind=rs.KIND_HUMAN, basis=basis)
+                            kind=rs.KIND_HUMAN, basis=basis,
+                            declared_by=reviewer_name or None)
                         act = rs.record_act(
                             conn, "approve", reviewer_name or "unknown", 1,
                             reason, f"tier override {row['tier']} -> {new_tier}",

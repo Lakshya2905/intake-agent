@@ -45,6 +45,7 @@ class IntakeState(TypedDict, total=False):
     record_store_path: str
     batch_id: str
     effective_at_by_file: dict   # {source_file: [iso, effective_at_source]}
+    provenance_by_file: dict     # {source_file: extractor mapping report}
     conflicts: dict              # {"sku_id|field": [disagreeing values]}
     observations_written: int
     velocity_cuts: dict
@@ -65,7 +66,7 @@ def _records_to_df(records: list) -> pd.DataFrame:
 
 def node_ingest_dedupe(state: IntakeState) -> IntakeState:
     seen, files, exceptions, frames, reports = {}, [], [], [], []
-    effective = {}
+    effective, provenance = {}, {}
     for path in sorted(Path(state["incoming_dir"]).iterdir()):
         h = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
         if h in seen:
@@ -88,9 +89,11 @@ def node_ingest_dedupe(state: IntakeState) -> IntakeState:
         canon, report = extract(df, path.name)
         frames.append(canon)
         reports.append(report)
+        provenance[path.name] = report
     records = _df_to_records(pd.concat(frames, ignore_index=True)) if frames else []
     return {"files": files, "exceptions": exceptions, "records": records,
-            "mapping_reports": reports, "effective_at_by_file": effective}
+            "mapping_reports": reports, "effective_at_by_file": effective,
+            "provenance_by_file": provenance}
 
 
 def node_merge(state: IntakeState) -> IntakeState:
@@ -108,7 +111,8 @@ def node_merge(state: IntakeState) -> IntakeState:
     try:
         written = rs.record_batch(conn, state.get("records", []), batch_id,
                                   {k: tuple(v) for k, v in
-                                   state.get("effective_at_by_file", {}).items()})
+                                   state.get("effective_at_by_file", {}).items()},
+                                  state.get("provenance_by_file"))
         conflicts = rs.detect_conflicts(conn, batch_id)
     finally:
         conn.close()

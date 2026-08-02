@@ -37,7 +37,7 @@ def run(boundary_margin=0.05, incoming=INCOMING, staged=STAGED,
            "boundary_margin": boundary_margin, "files": [], "exceptions": []}
     seen_hashes = {}
     frames = []
-    effective = {}
+    effective, provenance = {}, {}
     batch_id = batch_id or f"pipeline-{datetime.now(timezone.utc).isoformat()}"
 
     for path in sorted(Path(incoming).iterdir()):
@@ -59,6 +59,7 @@ def run(boundary_margin=0.05, incoming=INCOMING, staged=STAGED,
             continue
         effective[path.name] = list(rs.file_effective_at(df, path))
         canon, report = extract(df, path.name)
+        provenance[path.name] = report
         entry["mapping_report"] = report
         # ---- Validate ----
         canon = validate(canon)
@@ -78,7 +79,8 @@ def run(boundary_margin=0.05, incoming=INCOMING, staged=STAGED,
     try:
         records = json.loads(all_rows.to_json(orient="records"))
         log["observations_written"] = rs.record_batch(
-            conn, records, batch_id, {k: tuple(v) for k, v in effective.items()})
+            conn, records, batch_id,
+            {k: tuple(v) for k, v in effective.items()}, provenance)
         conflicts = rs.detect_conflicts(conn, batch_id)
     finally:
         conn.close()

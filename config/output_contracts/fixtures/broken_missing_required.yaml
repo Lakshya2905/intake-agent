@@ -1,0 +1,25 @@
+# DELIBERATELY BROKEN FIXTURE. Not a real target.
+#
+# It requires unit_cost, a field the canonical schema does not have and no
+# adapter produces. Every record therefore fails the required check, which is
+# the point: it proves the block path fires rather than the renderer quietly
+# emitting an empty column or inventing a zero.
+#
+# Lives under fixtures/ so target discovery never picks it up as deployable.
+
+target: broken_missing_required
+contract_schema_version: 1
+description: >
+  Fixture proving that a required output field with no source value blocks the
+  record with needs-follow-up instead of rendering something plausible.
+
+fields:
+  - target_field: SKU
+    source_field: sku_id
+    required: true
+    format: {type: string}
+
+  - target_field: Unit Cost
+    source_field: unit_cost
+    required: true
+    format: {type: number, precision: 2}

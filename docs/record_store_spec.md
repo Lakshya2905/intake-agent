@@ -235,14 +235,22 @@ Two things turned out NOT to be reconstructable. Both are recorded rather
 than patched around, and both are asserted by test so they cannot be quietly
 forgotten:
 
-1. SOURCE CELL IS NEVER CAPTURED. The observations table has a source_cell
+1. SOURCE CELL IS NEVER CAPTURED. FIXED 2026-08-02: the extractor now emits
+   source_row and a field-to-column map, and record_batch composes
+   "COLUMN#rowN" along with the unit conversion applied and the header-match
+   confidence. Observations recorded without provenance still render "cell not
+   captured", and a test covers both paths. Original finding follows. The observations table has a source_cell
    column and record_observation accepts one, but record_batch writes NULL for
    it, along with conversion_applied and confidence. Nothing in either runner
    supplies them. So origin can name the file but never the cell. Fixing it
    means carrying cell coordinates out of the extractor, which is extractor
    work and is not attempted here. The projection renders "cell not captured"
    rather than a blank that would read as a missing value.
-2. THE AUTHOR OF A HUMAN OBSERVATION IS NOT RECORDED. The store knows who
+2. THE AUTHOR OF A HUMAN OBSERVATION IS NOT RECORDED. FIXED 2026-08-02:
+   observations carry declared_by, required for human_declared and enforced in
+   the function layer plus a CHECK on fresh stores. Origin now names the
+   author and the decision column names the approver, and a test asserts the
+   approver's name does not appear as the author. Original finding follows. The store knows who
    APPROVED a human_declared observation, never who wrote it. The automatic
    proposed event carries decided_by NULL by design. In today's review flow
    the same person does both in one click, so the approver happens to be the
@@ -343,6 +351,40 @@ downstream AGENT requires and drive per-batch coverage reporting. Output
 contracts describe how a record is RENDERED for a target. They are adjacent
 and may share config shape, but they are separate mechanisms and should not
 be collapsed into one without a decision saying so.
+
+### Slice 4 as built, 2026-08-02
+
+DRY RUN, ENFORCED STRUCTURALLY. Preview over proposed values is allowed and
+useful. It cannot reach the submit path by construction, not by a flag:
+render_preview returns a DryRunRender and render_for_submit returns an
+ApprovedRender, and submission_payload accepts only the latter. The mode is
+the type, so there is nothing to set wrongly and no conversion between them.
+A test attempts the submission and asserts it raises, including after
+mutating the object's mode attribute, which changes nothing.
+
+SUBMIT PATH TRACES EVERY ROW. Beyond the type guard, submission_payload
+re-checks every rendered row against current_records and refuses any that
+does not trace to an approved record. Two independent guards, because a
+hand-assembled or stale ApprovedRender would otherwise satisfy the type check
+alone. A contract with no sku_id field is refused outright, since its rows
+could not be traced at all.
+
+FIRST CUT. One real contract,
+config/output_contracts/warehouse_pricing_calculator.yaml, shaped like a
+warehouse pricing calculator's intake: weight, the three dimensions, monthly
+throughput and a data date are required; description, units per case, storage
+class and hazmat are optional. One deliberately broken fixture,
+config/output_contracts/fixtures/broken_missing_required.yaml, requires
+unit_cost, which no adapter produces, so every record blocks. Fixtures live
+in their own directory and target discovery does not scan it, so the broken
+one can never be deployed by accident.
+
+BEHAVIOUR CONFIRMED BY TEST. A required field with no value blocks the record
+with review_status BLOCKED and reason needs-follow-up, and the blocked row's
+cell stays empty rather than becoming a zero or a placeholder. An unmapped
+optional field emits its column with an empty value. A format type outside
+the settled scope is refused at load time with a message naming
+contract_schema_version as the way to widen it.
 
 Settled 2026-08-02:
 

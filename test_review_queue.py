@@ -317,7 +317,8 @@ class HumanOverrideTest(unittest.TestCase):
         oid = rs.record_observation(
             self.conn, sku, rs.TIER_FIELD, tier, "review_app", "b1",
             effective_at=JUN, effective_at_source=rs.DECLARED,
-            kind=rs.KIND_HUMAN, basis=basis if basis is not None else self.basis)
+            kind=rs.KIND_HUMAN, basis=basis if basis is not None else self.basis,
+            declared_by="sam")
         rs.approve_change(self.conn, oid, "mchen", "customer confirmed spec")
         return oid
 
@@ -335,7 +336,8 @@ class HumanOverrideTest(unittest.TestCase):
             rs.record_observation(self.conn, "S1", rs.TIER_FIELD, "Large Standard",
                                   "review_app", "b1", effective_at=JUN,
                                   effective_at_source=rs.DECLARED,
-                                  kind=rs.KIND_HUMAN, basis=None)
+                                  kind=rs.KIND_HUMAN, basis=None,
+                                  declared_by="sam")
 
     def test_basis_snapshot_is_stored_as_given(self):
         self.seed_measurements()
@@ -384,7 +386,7 @@ class HumanOverrideTest(unittest.TestCase):
         oid = rs.record_observation(
             self.conn, "S1", rs.TIER_FIELD, "Heavy Standard", "legacy", "b1",
             effective_at=JUN, effective_at_source=rs.DECLARED,
-            kind=rs.KIND_HUMAN, basis={})   # no basis values captured
+            kind=rs.KIND_HUMAN, basis={}, declared_by="sam")  # no basis captured
         rs.approve_change(self.conn, oid, "mchen", "customer confirmed spec")
         rs.record_batch(self.conn, [{"sku_id": "S1", "unit_weight_lb": 99.0,
                                      "source_file": "jul.csv"}], "b2", EFF)
@@ -528,29 +530,51 @@ class AttributionTest(unittest.TestCase):
         self.assertIn("vendorD.csv", rq.known_source_files(self.conn))
 
     # ---- the two attribution gaps, asserted as gaps ----
-    def test_source_cell_is_not_captured_and_the_projection_says_so(self):
-        """GAP: record_batch writes no source_cell, so origin cannot name the
-        cell. The projection states that rather than rendering a blank."""
+    def test_origin_names_the_cell_when_provenance_is_supplied(self):
+        rs.record_batch(
+            self.conn,
+            [{"sku_id": "S1", "unit_weight_lb": 19.6,
+              "source_file": "vendorD.csv", "source_row": 7}],
+            "b1", {"vendorD.csv": (MAR, rs.DECLARED)},
+            {"vendorD.csv": {"field_columns": {"unit_weight_lb": "UNIT WT"},
+                             "unit_conversions": {"unit_weight_lb": "kg to lb"},
+                             "field_confidence": {"unit_weight_lb": 0.93}}})
+        entry = rq.attributed_history(self.conn, "S1", "unit_weight_lb")[0]
+        self.assertEqual(entry["source_cell"], "UNIT WT#row7")
+        self.assertIn("UNIT WT#row7", entry["origin"])
+        self.assertEqual(entry["conversion_applied"], "kg to lb")
+        self.assertEqual(entry["confidence"], 0.93)
+
+    def test_origin_still_says_so_when_no_provenance_was_supplied(self):
         oid = self.seed("S1", 19.6)
         rs.approve_change(self.conn, oid, "jordan")
         entry = rq.attributed_history(self.conn, "S1", "unit_weight_lb")[0]
         self.assertIsNone(entry["source_cell"])
         self.assertIn(rq.CELL_NOT_CAPTURED, entry["origin"])
 
-    def test_human_authorship_is_not_recorded_and_is_not_faked(self):
-        """GAP: the store records who APPROVED a human observation, never who
-        wrote it. The projection must not present the approver as the author."""
+    def test_author_and_approver_are_reported_as_different_facts(self):
+        """The author asserts, the approver accepts. They are the same person
+        in today's UI, which is exactly why they must be stored separately."""
         oid = rs.record_observation(
             self.conn, "S1", rs.TIER_FIELD, "Heavy Standard", "review_app",
             "b1", effective_at=JUN, effective_at_source=rs.DECLARED,
-            kind=rs.KIND_HUMAN, basis={"unit_weight_lb": 19.5})
+            kind=rs.KIND_HUMAN, basis={"unit_weight_lb": 19.5},
+            declared_by="sam")
         rs.approve_change(self.conn, oid, "jordan", "customer confirmed spec")
         entry = rq.attributed_history(self.conn, "S1", rs.TIER_FIELD)[0]
         self.assertEqual(entry["origin_type"], "human_declared")
-        self.assertIn(rq.AUTHOR_NOT_RECORDED, entry["origin"])
-        # the approver is still reported, in the decision column where it belongs
+        self.assertEqual(entry["declared_by"], "sam")
+        self.assertIn("declared by sam", entry["origin"])
         self.assertEqual(entry["approved_by"], "jordan")
         self.assertNotIn("jordan", entry["origin"])
+
+    def test_a_human_observation_must_name_its_author(self):
+        with self.assertRaises(ValueError):
+            rs.record_observation(
+                self.conn, "S1", rs.TIER_FIELD, "Heavy Standard", "review_app",
+                "b1", effective_at=JUN, effective_at_source=rs.DECLARED,
+                kind=rs.KIND_HUMAN, basis={"unit_weight_lb": 1.0},
+                declared_by=None)
 
 
 class OverrideLogTest(unittest.TestCase):

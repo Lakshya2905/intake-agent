@@ -82,7 +82,13 @@ CREATE TABLE IF NOT EXISTS observations (
         CHECK (kind IN ('source_derived','human_declared')),
     -- For a human_declared value: the measurements it was decided against,
     -- as JSON. This is what makes the override falsifiable later.
-    basis               TEXT
+    basis               TEXT,
+    -- Who ASSERTED a human_declared value. Distinct from whoever later
+    -- approved it: the same person does both in today's UI, but that is a
+    -- property of the UI and must not be inferred from the data.
+    declared_by         TEXT,
+    CHECK (kind <> 'human_declared'
+           OR (declared_by IS NOT NULL AND length(trim(declared_by)) > 0))
 );
 
 -- One row per human act. A bulk approval of 800 fields writes 800 events and
@@ -353,6 +359,8 @@ def _migrate(conn):
                      "DEFAULT 'source_derived'")
     if "basis" not in obs_cols:
         conn.execute("ALTER TABLE observations ADD COLUMN basis TEXT")
+    if "declared_by" not in obs_cols:
+        conn.execute("ALTER TABLE observations ADD COLUMN declared_by TEXT")
 
 
 def init_schema(conn):
@@ -377,7 +385,7 @@ def record_observation(conn, sku_id, field, value, source_file, batch_id,
                        effective_at, effective_at_source,
                        source_cell=None, conversion_applied=None,
                        confidence=None, observed_at=None,
-                       kind=KIND_SOURCE, basis=None):
+                       kind=KIND_SOURCE, basis=None, declared_by=None):
     """Append one observed fact and its automatic 'proposed' event.
 
     effective_at and effective_at_source come from resolve_effective_at; they
@@ -392,18 +400,23 @@ def record_observation(conn, sku_id, field, value, source_file, batch_id,
         raise ValueError(
             "a human_declared observation must carry the basis it was decided "
             "against, or it cannot be invalidated when that basis changes")
+    if kind == KIND_HUMAN and not (declared_by or "").strip():
+        raise ValueError(
+            "a human_declared observation must name who asserted it; the "
+            "approver is a different fact and must not stand in for the author")
     with conn:
         cur = conn.execute(
             """INSERT INTO observations
                (sku_id, field, value, value_num, source_file, source_cell,
                 conversion_applied, confidence, observed_at, effective_at,
-                effective_at_source, batch_id, kind, basis)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                effective_at_source, batch_id, kind, basis, declared_by)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (sku_id, field, None if value is None else str(value),
              _to_num(value), source_file, source_cell, conversion_applied,
              confidence, observed_at or _now(), effective_at,
              effective_at_source, batch_id, kind,
-             None if basis is None else json.dumps(basis, sort_keys=True)))
+             None if basis is None else json.dumps(basis, sort_keys=True),
+             declared_by))
         obs_id = cur.lastrowid
         conn.execute(
             """INSERT INTO observation_events
@@ -742,14 +755,19 @@ def file_effective_at(df, source_path):
     return resolve_effective_at(first, source_path, convention=convention)
 
 
-def record_batch(conn, records, batch_id, effective_at_by_file):
+def record_batch(conn, records, batch_id, effective_at_by_file,
+                 provenance_by_file=None):
     """Write one observation per (record, field) present, plus its automatic
     proposed event. Bulk path: one transaction for the whole batch.
 
-    records: canonical dicts carrying sku_id and source_file.
+    records: canonical dicts carrying sku_id, source_file and source_row.
     effective_at_by_file: {source_file: (iso, effective_at_source)}
+    provenance_by_file: {source_file: mapping_report}, supplying the source
+        column, the unit conversion applied and the header-match confidence,
+        so an observation can name the cell it came from.
     """
     now = _now()
+    provenance_by_file = provenance_by_file or {}
     rows = []
     for rec in records:
         sku = rec.get("sku_id")
@@ -758,14 +776,23 @@ def record_batch(conn, records, batch_id, effective_at_by_file):
         source_file = rec.get("source_file")
         eff, eff_src = effective_at_by_file.get(
             source_file, (now, ASSUMED_MTIME))
+        report = provenance_by_file.get(source_file) or {}
+        columns = report.get("field_columns") or {}
+        conversions = report.get("unit_conversions") or {}
+        confidences = report.get("field_confidence") or {}
+        source_row = rec.get("source_row")
         for field in OBSERVED_FIELDS:
             if field not in rec:
                 continue
             value = rec[field]
             if value is None or (isinstance(value, float) and value != value):
                 continue  # absent stays absent; never invent a value
+            column = columns.get(field)
+            cell = (f"{column}#row{int(source_row)}"
+                    if column and source_row else None)
             rows.append((str(sku), field, str(value), _to_num(value),
-                         source_file, None, None, None, now, eff, eff_src,
+                         source_file, cell, conversions.get(field),
+                         confidences.get(field), now, eff, eff_src,
                          batch_id))
     if not rows:
         return 0

@@ -92,9 +92,17 @@ def extract(df, source_name, confidence_floor=0.55):
         if f in out.columns:
             out[f] = pd.to_numeric(out[f], errors="coerce").round(3)
     out["source_file"] = source_name
+    # Spreadsheet row number for provenance: header is row 1, so the first
+    # data row is 2. This is what lets an observation name its own cell.
+    out["source_row"] = range(2, len(out) + 2)
+    field_columns = {i["field"]: col for col, i in mapping.items()
+                     if i["field"] is not None}
     report = {
         "source": source_name,
         "mapping": {c: {k: v for k, v in i.items()} for c, i in mapping.items()},
+        "field_columns": field_columns,
+        "field_confidence": {i["field"]: i["confidence"]
+                             for col, i in mapping.items() if i["field"]},
         "unit_conversions": notes,
         "unmapped_columns": unmapped,
         "missing_required_fields": missing_required,

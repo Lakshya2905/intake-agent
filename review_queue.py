@@ -263,10 +263,9 @@ def _attribute(row):
     entry = dict(row)
     if entry.get("kind") == rs.KIND_HUMAN:
         entry["origin_type"] = "human_declared"
-        # The store records who APPROVED a human observation, not who wrote
-        # it. Those are the same person in today's review flow, but that is a
-        # property of the UI, not of the data, so it is not asserted here.
-        entry["origin"] = f"review UI ({AUTHOR_NOT_RECORDED})"
+        author = entry.get("declared_by")
+        entry["origin"] = (f"declared by {author}" if author
+                           else f"review UI ({AUTHOR_NOT_RECORDED})")
         entry["origin_detail"] = entry.get("basis")
     else:
         entry["origin_type"] = "source_derived"
