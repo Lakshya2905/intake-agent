@@ -15,16 +15,16 @@ client-specific logic ever.
   regenerate, or "fix" them. The manifest hash check failing means you broke
   this rule. Runner output under eval/staged*/ is derived, not frozen, and
   stays untracked.
-- eval/ integrity is meant to rest on two layers together: the manifest hash
-  check, which detects tampering, and branch protection on main, which stops
-  a force push from quietly rewriting a frozen set or the manifest alongside
-  it. Only the first layer is live. As of 2026-08-02 branch protection is NOT
-  enabled: GitHub gates both branch protection and rulesets behind Pro for
-  private repositories, and this repo is private on the free plan. Verified,
-  not assumed: the API returns 403 and the branch reports protected=false.
-  Until that changes the hash check is the sole enforcement, and it catches a
-  rewrite after the fact rather than preventing one. Enabling protection
-  needs the repo made public or the account upgraded.
+- eval/ integrity rests on two layers together, both live as of 2026-08-02:
+  - the manifest hash check, which DETECTS a frozen file being edited
+  - branch protection on main, which PREVENTS a force push from rewriting a
+    frozen set and its manifest in the same push, which is the one move that
+    would defeat the hash check by moving both together
+  Neither layer is sufficient alone. Protection blocks force pushes and branch
+  deletion and is enforced for admins, so it binds the repo owner too. It does
+  not review content: an ordinary commit that edits a frozen file still lands,
+  and the hash check is what catches it. The repo was made public to obtain
+  protection, which GitHub gates behind Pro for private repositories.
 - Codebase versions and eval set versions are independent numbering schemes.
   Commit "v2: LangGraph port" versions the codebase; eval/v2/ versions the
   eval set. Neither implies the other. Do not read a codebase version bump as
