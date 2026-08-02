@@ -1,0 +1,11 @@
+{
+  "coverage": 0.9568,
+  "blocked_correctness": 1.0,
+  "tier_accuracy_overall": 1.0,
+  "tier_accuracy_near_boundary": 1.0,
+  "tier_accuracy_clear": 1.0,
+  "n_near_boundary": 51,
+  "boundary_flag_recall": 1.0,
+  "false_flag_rate": 0.0,
+  "pass": true
+}

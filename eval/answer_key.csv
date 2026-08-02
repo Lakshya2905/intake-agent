@@ -1,0 +1,186 @@
+sku_id,true_weight_lb,true_tier,true_near_boundary,true_monthly,expected_blocked
+DDD-2000,51.95,Large Bulky,True,312,False
+DDD-2001,38.66,Extra-Large,False,4732,False
+DDD-2002,35.53,Large Bulky,True,4594,False
+DDD-2003,93.14,Extra-Large,False,4071,False
+DDD-2004,50.4,Large Bulky,True,675,False
+DDD-2005,140.05,Extra-Large,False,1250,False
+DDD-2006,153.93,Extra-Large,True,4755,False
+DDD-2007,15.16,Small Bulky,False,2336,False
+DDD-2008,55.65,Extra-Large,False,1064,False
+DDD-2009,146.71,Extra-Large,False,7082,False
+DDD-2010,157.84,Extra-Large,True,103,False
+DDD-2011,42.19,Heavy Standard,False,5661,False
+DDD-2012,104.86,Extra-Large,False,5201,True
+DDD-2013,157.55,Extra-Large,False,4400,False
+DDD-2014,4.28,Extra-Large,False,3889,False
+DDD-2015,158.9,Extra-Large,False,3925,False
+DDD-2016,3.89,Extra-Large,False,5271,False
+DDD-2017,41.93,Small Bulky,False,5218,False
+DDD-2018,157.59,Extra-Large,False,2917,False
+DDD-2019,126.46,Extra-Large,False,7828,False
+DDD-2020,16.52,Extra-Large,False,3932,False
+DDD-2021,102.97,Extra-Large,False,3559,True
+DDD-2022,128.17,Extra-Large,False,1397,False
+DDD-2023,94.61,Extra-Large,False,1282,False
+DDD-2024,2.48,Extra-Large,False,6772,True
+DDD-2025,34.2,Extra-Large,False,7459,False
+DDD-2026,106.06,Extra-Large,False,7155,False
+DDD-2027,0.83,Extra-Large,False,2675,False
+DDD-2028,77.3,Extra-Large,False,4164,False
+DDD-2029,143.06,Large Bulky,True,3710,False
+DDD-2030,81.34,Large Bulky,False,1128,False
+DDD-2031,50.69,Extra-Large,False,7701,False
+DDD-2032,23.05,Extra-Large,False,1338,False
+DDD-2033,26.0,Large Bulky,False,5920,False
+DDD-2034,73.5,Extra-Large,False,929,False
+DDD-2035,155.48,Extra-Large,True,6720,False
+DDD-2036,131.07,Large Bulky,False,2291,False
+DDD-2037,68.17,Large Bulky,False,2171,True
+DDD-2038,54.4,Extra-Large,True,7944,False
+DDD-2039,32.44,Small Bulky,False,2221,False
+DDD-2040,40.22,Heavy Standard,False,875,True
+DDD-2041,105.11,Extra-Large,False,1632,False
+DDD-2042,101.83,Large Bulky,False,3533,False
+DDD-2043,134.63,Extra-Large,False,1295,False
+DDD-2044,58.39,Large Bulky,False,2926,False
+DDD-2045,13.61,Small Bulky,False,1183,False
+DDD-2046,3.79,Large Bulky,False,5391,False
+DDD-2047,95.53,Extra-Large,False,6762,False
+DDD-2048,100.45,Extra-Large,False,6774,False
+DDD-2049,113.85,Extra-Large,False,3090,False
+DDD-2050,100.52,Extra-Large,False,5405,False
+DDD-2051,75.92,Extra-Large,False,4051,False
+DDD-2052,145.69,Large Bulky,True,2722,False
+DDD-2053,48.85,Extra-Large,False,5675,False
+DDD-2054,113.48,Large Bulky,False,2558,True
+DDD-2055,0.97,Small Standard,True,616,False
+DDD-2056,1.02,Large Standard,True,1900,False
+DDD-2057,0.99,Large Standard,True,3086,True
+DDD-2058,19.5,Large Standard,True,2079,True
+DDD-2059,20.3,Heavy Standard,True,427,False
+DDD-2060,19.9,Heavy Standard,True,7248,False
+DDD-2061,49.2,Heavy Standard,True,3698,False
+DDD-2062,50.6,Large Bulky,True,2100,False
+DDD-2063,49.9,Small Bulky,True,620,False
+DDD-2064,47.5,Large Bulky,False,1436,False
+DDD-2065,47.5,Large Bulky,True,6114,False
+DDD-2066,48.5,Large Bulky,False,763,False
+DDD-2067,146.0,Extra-Large,False,7937,False
+DDD-2068,151.5,Extra-Large,True,1250,False
+DDD-2069,149.5,Extra-Large,False,1910,False
+EEE-2000,104.46,Extra-Large,False,2722,False
+EEE-2001,12.7,Large Standard,False,6302,False
+EEE-2002,69.31,Large Bulky,False,2988,False
+EEE-2003,101.14,Large Bulky,False,2110,False
+EEE-2004,96.98,Large Bulky,False,7576,False
+EEE-2005,120.95,Extra-Large,False,7819,False
+EEE-2006,146.18,Extra-Large,False,6745,False
+EEE-2007,37.94,Extra-Large,False,2030,False
+EEE-2008,77.17,Extra-Large,False,1711,False
+EEE-2009,113.62,Extra-Large,False,6132,False
+EEE-2010,121.58,Extra-Large,False,1636,False
+EEE-2011,37.83,Small Bulky,False,4161,False
+EEE-2012,16.27,Extra-Large,False,7495,False
+EEE-2013,37.42,Heavy Standard,False,3684,False
+EEE-2014,106.43,Large Bulky,False,366,False
+EEE-2015,95.99,Extra-Large,False,643,False
+EEE-2016,87.78,Large Bulky,False,5354,False
+EEE-2017,65.68,Large Bulky,False,3397,False
+EEE-2018,159.46,Extra-Large,False,7391,False
+EEE-2019,14.66,Large Bulky,False,5253,False
+EEE-2020,91.74,Extra-Large,False,7586,False
+EEE-2021,120.62,Extra-Large,False,2581,False
+EEE-2022,62.19,Extra-Large,False,5040,False
+EEE-2023,29.44,Small Bulky,False,7956,False
+EEE-2024,6.77,Extra-Large,False,5321,False
+EEE-2025,68.23,Large Bulky,True,3816,False
+EEE-2026,124.84,Large Bulky,False,2997,False
+EEE-2027,81.72,Large Bulky,False,449,False
+EEE-2028,104.51,Extra-Large,False,1083,False
+EEE-2029,153.07,Extra-Large,True,1305,False
+EEE-2030,144.83,Large Bulky,True,2618,False
+EEE-2031,64.67,Extra-Large,False,6298,False
+EEE-2032,57.69,Extra-Large,False,4393,False
+EEE-2033,127.67,Large Bulky,False,1889,False
+EEE-2034,7.92,Extra-Large,False,6010,False
+EEE-2035,24.07,Extra-Large,True,1866,False
+EEE-2036,8.89,Extra-Large,True,4830,False
+EEE-2037,132.59,Large Bulky,False,7142,False
+EEE-2038,129.89,Extra-Large,False,2040,False
+EEE-2039,10.03,Large Standard,False,5023,False
+EEE-2040,22.93,Heavy Standard,True,4171,False
+EEE-2041,7.95,Extra-Large,False,664,False
+EEE-2042,36.31,Heavy Standard,False,5835,False
+EEE-2043,108.74,Extra-Large,False,704,False
+EEE-2044,41.81,Small Bulky,False,2696,False
+EEE-2045,0.97,Small Standard,True,3586,False
+EEE-2046,1.02,Large Standard,True,274,False
+EEE-2047,0.99,Large Standard,True,5714,False
+EEE-2048,19.5,Large Standard,True,882,False
+EEE-2049,20.3,Heavy Standard,True,2417,False
+EEE-2050,19.9,Heavy Standard,True,6979,False
+EEE-2051,49.2,Heavy Standard,True,5857,False
+EEE-2052,50.6,Large Bulky,True,40,False
+EEE-2053,49.9,Small Bulky,True,2329,False
+EEE-2054,47.5,Large Bulky,False,2918,False
+EEE-2055,47.5,Large Bulky,True,3112,False
+EEE-2056,48.5,Large Bulky,False,7115,False
+EEE-2057,146.0,Extra-Large,False,4164,False
+EEE-2058,151.5,Extra-Large,True,1323,False
+EEE-2059,149.5,Extra-Large,False,6516,False
+FFF-2000,43.96,Heavy Standard,False,3273,False
+FFF-2001,35.75,Extra-Large,False,50,False
+FFF-2002,68.92,Extra-Large,False,5572,False
+FFF-2003,69.32,Large Bulky,False,2053,False
+FFF-2004,3.34,Extra-Large,False,7444,False
+FFF-2005,87.03,Large Bulky,False,5881,False
+FFF-2006,126.85,Large Bulky,False,3220,False
+FFF-2007,116.71,Extra-Large,True,3434,False
+FFF-2008,108.05,Extra-Large,False,6570,False
+FFF-2009,26.49,Extra-Large,False,2897,False
+FFF-2010,127.28,Large Bulky,False,6424,False
+FFF-2011,60.31,Large Bulky,False,2937,False
+FFF-2012,76.83,Extra-Large,False,703,False
+FFF-2013,125.49,Large Bulky,False,5378,False
+FFF-2014,92.64,Extra-Large,False,6490,False
+FFF-2015,110.15,Extra-Large,False,4353,False
+FFF-2016,107.46,Large Bulky,False,4569,False
+FFF-2017,23.28,Extra-Large,False,6892,False
+FFF-2018,79.72,Large Bulky,False,1483,False
+FFF-2019,4.76,Extra-Large,False,282,False
+FFF-2020,20.48,Heavy Standard,True,2332,False
+FFF-2021,88.73,Extra-Large,False,7156,False
+FFF-2022,104.8,Extra-Large,False,6429,False
+FFF-2023,88.78,Large Bulky,False,6738,False
+FFF-2024,105.35,Extra-Large,False,1745,False
+FFF-2025,100.12,Large Bulky,False,3026,False
+FFF-2026,49.63,Large Bulky,True,4082,False
+FFF-2027,19.19,Extra-Large,False,3899,False
+FFF-2028,13.45,Large Bulky,False,7921,False
+FFF-2029,19.59,Extra-Large,False,3002,False
+FFF-2030,136.91,Extra-Large,False,7488,False
+FFF-2031,2.02,Large Standard,False,7850,False
+FFF-2032,9.75,Small Bulky,False,2980,False
+FFF-2033,128.34,Large Bulky,True,5099,False
+FFF-2034,132.42,Large Bulky,False,7280,False
+FFF-2035,60.32,Extra-Large,False,3466,False
+FFF-2036,122.18,Extra-Large,False,2846,False
+FFF-2037,77.67,Large Bulky,False,7590,False
+FFF-2038,126.71,Large Bulky,True,7255,False
+FFF-2039,81.09,Large Bulky,False,4738,False
+FFF-2040,0.97,Small Standard,True,6454,False
+FFF-2041,1.02,Large Standard,True,4811,False
+FFF-2042,0.99,Large Standard,True,2780,False
+FFF-2043,19.5,Large Standard,True,7074,False
+FFF-2044,20.3,Heavy Standard,True,1501,False
+FFF-2045,19.9,Heavy Standard,True,7400,False
+FFF-2046,49.2,Heavy Standard,True,7700,False
+FFF-2047,50.6,Large Bulky,True,3947,False
+FFF-2048,49.9,Small Bulky,True,7604,False
+FFF-2049,47.5,Large Bulky,False,5152,False
+FFF-2050,47.5,Large Bulky,True,5851,False
+FFF-2051,48.5,Large Bulky,False,2745,False
+FFF-2052,146.0,Extra-Large,False,4592,False
+FFF-2053,151.5,Extra-Large,True,3201,False
+FFF-2054,149.5,Extra-Large,False,4189,False
