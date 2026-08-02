@@ -6,7 +6,10 @@ client-specific logic ever.
 
 ## Hard rules
 - Run `python eval_harness.py --graph` after every change. A task is not
-  done unless SHIP GATE: PASS. Never lower the floors to pass.
+  done unless SHIP GATE: PASS. Never lower the floors to pass. That one
+  command runs everything: v1, v2, and the record store invariant suite,
+  which gates at 100 percent because those are structural guarantees rather
+  than model behavior.
 - Files in eval/ are FROZEN: specifically, everything listed in a
   FROZEN_MANIFEST.json (eval/ for v1, eval/v2/ for v2). Never edit,
   regenerate, or "fix" them. The manifest hash check failing means you broke
@@ -35,6 +38,8 @@ client-specific logic ever.
 - pipeline.py: legacy runner, kept for eval comparison
 - classifier.py / extractor.py: all decision logic, plain functions
 - eval_build.py / eval_harness.py: frozen eval set and ship gate
+- record_store.py: append-only observations and the current-record view,
+  plain functions; test_record_store.py gates inside the harness
 - review_app.py: Streamlit human review (to be wired to graph threads)
 - demo_graph.py: containment demonstrations (stop, ledger, escalation)
 

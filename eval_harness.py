@@ -41,6 +41,14 @@ CEILINGS_V2 = {
     "false_abstention_rate": 0.05,
 }
 
+# Storage invariants (record_store): append-only, named reviewer, and the
+# current-record view. These are structural guarantees, not model behavior, so
+# the floor is 1.0. A single failing invariant is not a metric dip, it is a
+# broken promise about what the store cannot do.
+FLOORS_STORAGE = {
+    "storage_invariants": 1.0,
+}
+
 # Frozen at the v2 freeze. Non-gating by design: both describe capabilities the
 # system does not have yet (unit-ambiguity detection, record-level dedupe).
 # They exist to make the gap measurable and to make a regression loud.
@@ -165,11 +173,32 @@ def score_v2(runner="pipeline"):
     return r
 
 
+def score_storage():
+    """Run the record store invariant suite in-process. One command runs
+    everything: model behavior and storage guarantees gate together."""
+    import io
+    import unittest
+    suite = unittest.TestLoader().discover(str(ROOT), pattern="test_*.py")
+    result = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite)
+    run = result.testsRun
+    failed = len(result.failures) + len(result.errors)
+    return {
+        "tests_run": run,
+        "tests_failed": failed,
+        "storage_invariants": round((run - failed) / run, 4) if run else 0.0,
+        "failures": [str(t) for t, _ in result.failures + result.errors],
+    }
+
+
 def report(runner="pipeline"):
     v2_frozen = verify_frozen()
     r1 = score(runner)
     r2 = score_v2(runner)
-    combined = {"v1": r1, "v2": r2, "pass": r1["pass"] and r2["pass"]}
+    rs_ = score_storage()
+    rs_["pass"] = all(rs_.get(k) is not None and rs_[k] >= v
+                      for k, v in FLOORS_STORAGE.items())
+    combined = {"v1": r1, "v2": r2, "storage": rs_,
+                "pass": r1["pass"] and r2["pass"] and rs_["pass"]}
     (EVAL / "eval_report.json").write_text(json.dumps(combined, indent=2))
 
     print(f"\n(runner: {runner})")
@@ -200,10 +229,17 @@ def report(runner="pipeline"):
             line += "  <<< REGRESSED BELOW BASELINE"
         print(line)
 
+    print("\n===== STORAGE INVARIANTS (record store) =====")
+    print(f"  invariant tests passing:             {rs_['tests_run'] - rs_['tests_failed']}/{rs_['tests_run']}"
+          f"   floor 100%")
+    for name in rs_["failures"]:
+        print(f"    FAILED {name}")
+
     print("\n===== COMBINED =====")
     gating = ([(k, r1.get(k), v, "floor") for k, v in FLOORS.items()] +
               [(k, r2.get(k), v, "floor") for k, v in FLOORS_V2.items()] +
-              [(k, r2.get(k), v, "ceiling") for k, v in CEILINGS_V2.items()])
+              [(k, r2.get(k), v, "ceiling") for k, v in CEILINGS_V2.items()] +
+              [(k, rs_.get(k), v, "floor") for k, v in FLOORS_STORAGE.items()])
     ok = sum(1 for _, val, lim, kind in gating
              if val is not None and (val >= lim if kind == "floor" else val <= lim))
     print(f"  gating metrics passing: {ok}/{len(gating)}")

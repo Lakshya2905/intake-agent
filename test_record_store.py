@@ -73,13 +73,13 @@ class EffectiveAtTest(unittest.TestCase):
         finally:
             os.unlink(path)
 
-    def test_ambiguous_day_month_abstains_rather_than_guessing(self):
-        # 03/04/2026 could be 3 April or 4 March. CLAUDE.md: abstention beats
-        # a defended guess, so this must degrade to mtime, not pick a reading.
+    def test_ambiguous_day_month_abstains_without_evidence(self):
+        # 03/04/2026 could be 3 April or 4 March. With no evidence anywhere in
+        # the file, abstain and degrade to mtime rather than pick a reading.
         with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as fh:
             path = fh.name
         try:
-            self.assertIsNone(rs.parse_declared_date("03/04/2026"))
+            self.assertEqual(rs.resolve_declared("03/04/2026"), (None, None))
             _, src = rs.resolve_effective_at("03/04/2026", path)
             self.assertEqual(src, rs.ASSUMED_MTIME)
         finally:
@@ -115,6 +115,108 @@ class EffectiveAtTest(unittest.TestCase):
             rs.record_observation(conn, "S", "f", 1, "f.csv", "b1",
                                   effective_at=MAR,
                                   effective_at_source="vibes")
+        conn.close()
+
+
+class DateConventionTest(unittest.TestCase):
+    """Per-file convention inference. A file's own unambiguous rows decide how
+    its ambiguous rows are read; without evidence we still abstain."""
+
+    def tmpfile(self):
+        with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as fh:
+            self.addCleanup(os.unlink, fh.name)
+            return fh.name
+
+    # --- evidence gathering ---
+    def test_a_day_over_twelve_proves_day_first(self):
+        self.assertEqual(rs.date_evidence("13/04/2026"), rs.DMY)
+
+    def test_a_month_slot_over_twelve_proves_month_first(self):
+        self.assertEqual(rs.date_evidence("04/13/2026"), rs.MDY)
+
+    def test_a_value_under_twelve_both_sides_proves_nothing(self):
+        self.assertIsNone(rs.date_evidence("03/04/2026"))
+
+    def test_iso_values_carry_no_convention_evidence(self):
+        self.assertIsNone(rs.date_evidence("2026-03-04"))
+
+    def test_inference_from_a_files_unambiguous_rows(self):
+        self.assertEqual(
+            rs.infer_date_convention(["03/04/2026", "13/04/2026", "05/06/2026"]),
+            (rs.DMY, "decisive"))
+        self.assertEqual(
+            rs.infer_date_convention(["03/04/2026", "04/13/2026"]),
+            (rs.MDY, "decisive"))
+
+    def test_conflicting_evidence_yields_no_convention(self):
+        conv, reason = rs.infer_date_convention(["13/04/2026", "04/13/2026"])
+        self.assertIsNone(conv)
+        self.assertEqual(reason, "conflicting")
+
+    def test_no_evidence_yields_no_convention(self):
+        conv, reason = rs.infer_date_convention(["03/04/2026", "05/06/2026"])
+        self.assertIsNone(conv)
+        self.assertEqual(reason, "no_evidence")
+
+    # --- the three provenance paths ---
+    def test_path_declared_unambiguous_on_its_own(self):
+        for raw, expect in (("2026-03-04", "2026-03-04"),
+                            ("13/04/2026", "2026-04-13"),   # self-evident DMY
+                            ("04/13/2026", "2026-04-13")):  # self-evident MDY
+            got, src = rs.resolve_effective_at(raw, "/does/not/exist")
+            self.assertEqual(src, rs.DECLARED, raw)
+            self.assertTrue(got.startswith(expect), f"{raw} -> {got}")
+
+    def test_path_declared_inferred_convention(self):
+        convention, reason = rs.infer_date_convention(
+            ["13/04/2026", "03/04/2026"])
+        self.assertEqual((convention, reason), (rs.DMY, "decisive"))
+        got, src = rs.resolve_effective_at("03/04/2026", "/does/not/exist",
+                                           convention=convention)
+        self.assertEqual(src, rs.DECLARED_INFERRED)
+        self.assertTrue(got.startswith("2026-04-03"), got)  # 3 April
+
+    def test_path_declared_inferred_the_other_way(self):
+        got, src = rs.resolve_effective_at("03/04/2026", "/does/not/exist",
+                                           convention=rs.MDY)
+        self.assertEqual(src, rs.DECLARED_INFERRED)
+        self.assertTrue(got.startswith("2026-03-04"), got)  # 4 March
+
+    def test_path_assumed_mtime_when_convention_is_unknown(self):
+        path = self.tmpfile()
+        stamp = datetime(2026, 2, 14, 9, 30, tzinfo=timezone.utc).timestamp()
+        os.utime(path, (stamp, stamp))
+        got, src = rs.resolve_effective_at("03/04/2026", path, convention=None)
+        self.assertEqual(src, rs.ASSUMED_MTIME)
+        self.assertEqual(got, "2026-02-14T09:30:00+00:00")
+
+    def test_conflicting_file_evidence_falls_through_to_mtime(self):
+        path = self.tmpfile()
+        convention, _ = rs.infer_date_convention(["13/04/2026", "04/13/2026"])
+        _, src = rs.resolve_effective_at("03/04/2026", path,
+                                         convention=convention)
+        self.assertEqual(src, rs.ASSUMED_MTIME)
+
+    def test_impossible_date_under_the_inferred_convention_abstains(self):
+        path = self.tmpfile()
+        # 31/02 is not a date under either reading; do not silently roll over
+        _, src = rs.resolve_effective_at("31/02/2026", path, convention=rs.DMY)
+        self.assertEqual(src, rs.ASSUMED_MTIME)
+
+    def test_two_digit_years_follow_the_posix_window(self):
+        got, src = rs.resolve_effective_at("13/04/26", "/x")
+        self.assertEqual(src, rs.DECLARED)
+        self.assertTrue(got.startswith("2026-04-13"), got)
+
+    def test_all_three_provenances_persist_on_observations(self):
+        conn = rs.open_store(":memory:")
+        for source in (rs.DECLARED, rs.DECLARED_INFERRED, rs.ASSUMED_MTIME):
+            oid = rs.record_observation(
+                conn, "SKU-1", "unit_weight_lb", 12.0, "f.csv", "b1",
+                effective_at=MAR, effective_at_source=source)
+            row = conn.execute("SELECT effective_at_source FROM observations "
+                               "WHERE id=?", (oid,)).fetchone()
+            self.assertEqual(row["effective_at_source"], source)
         conn.close()
 
 

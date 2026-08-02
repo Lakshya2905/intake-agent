@@ -34,7 +34,12 @@ STATUS_REJECTED = "rejected"
 STATUS_SUPERSEDED = "superseded"
 
 DECLARED = "declared"
+DECLARED_INFERRED = "declared_inferred_convention"
 ASSUMED_MTIME = "assumed_mtime"
+EFFECTIVE_AT_SOURCES = (DECLARED, DECLARED_INFERRED, ASSUMED_MTIME)
+
+DMY = "dmy"   # day first, 03/04/2026 is 3 April
+MDY = "mdy"   # month first, 03/04/2026 is 4 March
 
 # Rejections and supersessions are overrides of what the data or the clock
 # says, so the spec requires a reason code on both.
@@ -56,7 +61,8 @@ CREATE TABLE IF NOT EXISTS observations (
     observed_at         TEXT NOT NULL,
     effective_at        TEXT NOT NULL,
     effective_at_source TEXT NOT NULL
-        CHECK (effective_at_source IN ('declared','assumed_mtime')),
+        CHECK (effective_at_source IN
+               ('declared','declared_inferred_convention','assumed_mtime')),
     batch_id            TEXT NOT NULL
 );
 
@@ -126,12 +132,11 @@ WHERE rn = 1;
 
 # ---------------- effective_at resolution ----------------
 
-# Unambiguous formats only. Anything where day and month cannot be told apart
-# is treated as unparseable on purpose: CLAUDE.md says abstention beats a
-# defended guess, and silently reading 03/04 as March 4 is a defended guess.
+# Formats with no day/month ambiguity in them.
 _DATE_FORMATS = ("%Y/%m/%d", "%Y%m%d", "%d %b %Y", "%b %d %Y",
                  "%d %B %Y", "%B %d %Y", "%d-%b-%Y", "%d-%B-%Y")
-_AMBIGUOUS = re.compile(r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}")
+# All-numeric d/m/y or m/d/y, where order cannot be read off the value alone.
+_AMBIGUOUS_FORM = re.compile(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{2}|\d{4})$")
 _NULLISH = {"", "nan", "nat", "none", "null", "n/a"}
 
 
@@ -139,48 +144,121 @@ def _as_utc(dt):
     return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
 
 
-def parse_declared_date(raw):
-    """Parse a declared 'as of' value. Return an aware UTC datetime, or None
-    when absent, empty, or ambiguous. None means fall back to file mtime."""
+def _full_year(y):
+    y = int(y)
+    if y >= 100:
+        return y
+    return 2000 + y if y <= 68 else 1900 + y  # POSIX %y convention
+
+
+def date_evidence(raw):
+    """Which convention a single value PROVES, or None if it proves nothing.
+
+    13/04/2026 can only be day-first, because there is no month 13. A value
+    where both leading parts are 12 or under proves nothing on its own.
+    """
     if raw is None:
         return None
+    m = _AMBIGUOUS_FORM.match(str(raw).strip())
+    if not m:
+        return None
+    a, b = int(m.group(1)), int(m.group(2))
+    if a > 12 and b <= 12:
+        return DMY
+    if b > 12 and a <= 12:
+        return MDY
+    return None
+
+
+def infer_date_convention(values):
+    """Infer one file's date convention from its own unambiguous rows.
+
+    Return (convention, reason). reason is decisive, conflicting or
+    no_evidence. Conflicting evidence yields no convention: a file containing
+    both 13/04 and 04/13 is not a file whose convention we know.
+    """
+    seen = {e for e in (date_evidence(v) for v in values) if e is not None}
+    if len(seen) == 1:
+        return seen.pop(), "decisive"
+    if len(seen) > 1:
+        return None, "conflicting"
+    return None, "no_evidence"
+
+
+def _from_ambiguous_form(s, convention):
+    """Return (datetime, provenance) for an all-numeric date, or (None, None)."""
+    m = _AMBIGUOUS_FORM.match(s)
+    if not m:
+        return None, None
+    a, b = int(m.group(1)), int(m.group(2))
+    year = _full_year(m.group(3))
+    proven = date_evidence(s)
+    if proven is not None:
+        order, provenance = proven, DECLARED
+    elif convention in (DMY, MDY):
+        order, provenance = convention, DECLARED_INFERRED
+    else:
+        return None, None  # ambiguous and no evidence in the file: abstain
+    day, month = (a, b) if order == DMY else (b, a)
+    try:
+        return datetime(year, month, day, tzinfo=timezone.utc), provenance
+    except ValueError:
+        return None, None
+
+
+def resolve_declared(raw, convention=None):
+    """Parse a declared 'as of' value.
+
+    Return (aware UTC datetime, provenance) or (None, None). Provenance is
+    DECLARED when the value reads unambiguously on its own, and
+    DECLARED_INFERRED when an ambiguous value was resolved using a convention
+    inferred from other rows of the same file.
+    """
+    if raw is None:
+        return None, None
     if isinstance(raw, datetime):
-        return _as_utc(raw)
+        return _as_utc(raw), DECLARED
     if isinstance(raw, date):
-        return datetime(raw.year, raw.month, raw.day, tzinfo=timezone.utc)
+        return datetime(raw.year, raw.month, raw.day, tzinfo=timezone.utc), DECLARED
 
     s = str(raw).strip()
     if s.lower() in _NULLISH:
-        return None
-    if _AMBIGUOUS.fullmatch(s):
-        return None  # day/month order unknowable; abstain
+        return None, None
+
+    dt, provenance = _from_ambiguous_form(s, convention)
+    if dt is not None:
+        return dt, provenance
+    if _AMBIGUOUS_FORM.match(s):
+        return None, None  # ambiguous form that stayed unresolved
+
     try:
-        return _as_utc(datetime.fromisoformat(s))
+        return _as_utc(datetime.fromisoformat(s)), DECLARED
     except ValueError:
         pass
     for fmt in _DATE_FORMATS:
         try:
-            return _as_utc(datetime.strptime(s, fmt))
+            return _as_utc(datetime.strptime(s, fmt)), DECLARED
         except ValueError:
             continue
-    return None
+    return None, None
 
 
-def resolve_effective_at(declared_raw, source_path):
+def resolve_effective_at(declared_raw, source_path, convention=None):
     """Return (iso_utc, effective_at_source).
 
-    A declared 'as of' value in the file wins. Otherwise the file's modified
-    time stands in, recorded as assumed rather than declared so the weaker
-    provenance claim is visible downstream instead of being invented.
+    A declared 'as of' value wins, either read directly or resolved through
+    the file's inferred convention. Otherwise the file's modified time stands
+    in, recorded as assumed rather than declared so the weaker provenance
+    claim stays visible downstream instead of being invented.
     """
-    declared = parse_declared_date(declared_raw)
+    declared, provenance = resolve_declared(declared_raw, convention)
     if declared is not None:
-        return declared.isoformat(), DECLARED
+        return declared.isoformat(), provenance
     path = Path(source_path)
     if not path.exists():
         raise FileNotFoundError(
-            f"no declared date and {path} is missing, so effective_at cannot "
-            "be established")
+            f"no usable declared date and {path} is missing, so effective_at "
+            "cannot be established")
     mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
     return mtime.isoformat(), ASSUMED_MTIME
 
@@ -224,7 +302,7 @@ def record_observation(conn, sku_id, field, value, source_file, batch_id,
     are passed in rather than derived here so date policy stays a pure
     function with its own tests.
     """
-    if effective_at_source not in (DECLARED, ASSUMED_MTIME):
+    if effective_at_source not in EFFECTIVE_AT_SOURCES:
         raise ValueError(f"unknown effective_at_source: {effective_at_source!r}")
     with conn:
         cur = conn.execute(
