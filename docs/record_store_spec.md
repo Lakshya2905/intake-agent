@@ -128,6 +128,24 @@ Every approval and rejection requires a named reviewer; rejections and
 overrides require a reason code; all decisions feed the override log as
 training signal.
 
+## Slice plan
+
+1. RECORD STORE (done, commits 30bd17d and 7238b1e). Append-only observations
+   and observation_events, the current-record view, effective_at with
+   declared / declared_inferred_convention / assumed_mtime provenance, and the
+   invariant suite gating inside the harness at floor 1.0.
+2. MERGE NODE (done, commit af4ebcf). Extract emits observations, merge writes
+   them and computes proposed-change and conflict status, the materializer
+   emits today's staged format. conflict_surfacing_recall moves here: it went
+   from its 0.00 freeze baseline to 1.00 on both runners and was promoted into
+   the gating floors at 0.95.
+3. DASHBOARD, three views: flags queue, change history, approvals. This is the
+   slice that makes current_records non-empty, because approval is what makes
+   a record current. The materializer can then read from the store rather than
+   flowing extracted rows, at which point the v2 scorer's join on
+   sku_id plus source_file needs reviewing.
+4. OUTPUT CONTRACTS, submit-side. Specified below.
+
 ## Graph placement and migration
 
 - New MERGE node between extract and validate. Extract emits observations;
@@ -168,10 +186,10 @@ training signal.
 - No new path allows any record mutation without an approval event attached.
 - The eval harness continues to pass on both runners at every commit.
 
-## Output Contracts (build-after-slice-3, submit-side)
+## Output Contracts (slice 4, submit-side)
 
-Not part of slice 1. This is submit-side work and gets built after slice 3.
-Recorded here so the store and the submitter are designed with it in view.
+Submit-side work, built after the dashboard. Recorded here so the store and
+the submitter are designed with it in view.
 
 The user specifies target output fields in a per-target config. Each entry
 carries:
@@ -199,17 +217,21 @@ contracts describe how a record is RENDERED for a target. They are adjacent
 and may share config shape, but they are separate mechanisms and should not
 be collapsed into one without a decision saying so.
 
-To settle before build, currently undetermined:
-- what "format" covers: date rendering, numeric precision, unit presentation,
-  string casing, or all of these
-- where contract config lives and in what file format
-- whether needs-follow-up is a new status alongside the existing BLOCKED
-  vocabulary, or a reason attached to a block
-- whether an unmapped optional field is omitted from the output entirely or
-  emitted empty. These differ for the receiving system and the choice is not
-  implied by "never invent a value"
-- slice numbering: slices 2 and 3 are referenced but not yet defined in this
-  document
+Settled 2026-08-02:
+
+- FORMAT SCOPE: numeric precision, date rendering, and unit label
+  presentation. Nothing else. No string casing, no templating. A target that
+  needs more gets a contract schema version bump, not a creeping feature.
+- CONFIG LOCATION: config/output_contracts/<target>.yaml, YAML for human
+  editability, pyyaml pinned. The config directory is tracked in git:
+  contracts are part of the deployment's definition, not runtime state.
+- NEEDS-FOLLOW-UP is not a new status. It is a reason attached to the
+  existing BLOCKED vocabulary. The status enum stays small and the reasons
+  carry the nuance.
+- UNMAPPED OPTIONAL FIELD: emit the column, leave the value empty. Receiving
+  systems expect stable column sets, so a missing column breaks their
+  ingestion while a visibly blank cell is honest absence. Blank is not an
+  invented value. Required and unmappable remains a block.
 
 ## Out of scope for this build
 
@@ -219,4 +241,4 @@ To settle before build, currently undetermined:
 - New adapters, consumer contract registration, Postgres record store.
   SQLite now; the store sits behind plain functions so the backend can
   change later without touching policy.
-- Output contracts. Specified above, built after slice 3 on the submit side.
+- Output contracts. Specified above, built as slice 4 on the submit side.
