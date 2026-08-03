@@ -15,7 +15,8 @@ import pandas as pd
 
 import record_store as rs
 import units
-from extractor import extract, score_header, unit_provenance
+from extractor import (capped_confidence, extract, score_header,
+                       unit_provenance)
 from schema import UNIT_ASSUMED, UNIT_DECLARED, UNIT_SENSITIVE_FIELDS
 
 
@@ -211,6 +212,107 @@ class StoreProvenanceTest(unittest.TestCase):
                               "and a backfilled guess would be the exact "
                               "invention this column exists to prevent")
             conn.close()
+
+
+class ConfidenceCapTest(unittest.TestCase):
+    """Confidence stops meaning "I recognized the column" and starts meaning
+    "I know what this value means"."""
+
+    def test_an_assumed_unit_caps_confidence(self):
+        self.assertEqual(capped_confidence(1.0, UNIT_ASSUMED), 0.50)
+
+    def test_a_declared_unit_is_uncapped(self):
+        self.assertEqual(capped_confidence(1.0, UNIT_DECLARED), 1.0)
+
+    def test_fields_with_no_unit_pass_through(self):
+        """sku_id and description have no unit to state, so nothing about them
+        is assumed and nothing should be capped."""
+        self.assertEqual(capped_confidence(1.0, None), 1.0)
+
+    def test_the_cap_is_a_ceiling_never_a_floor(self):
+        self.assertEqual(capped_confidence(0.4, UNIT_ASSUMED), 0.4)
+
+    def test_the_report_carries_both_numbers(self):
+        df = pd.DataFrame([{"MATERIAL": "S1", "WGT": 10.0,
+                            "LENGTH_MM": 300, "WIDTH_MM": 150,
+                            "HEIGHT_MM": 100, "UNITS PER WEEK": 20}])
+        _, report = extract(df, "wms.csv")
+        self.assertEqual(report["field_confidence"]["unit_weight_lb"], 0.50)
+        self.assertGreater(report["field_match_confidence"]["unit_weight_lb"],
+                           0.50,
+                           "the raw header match was good; it is the unit that "
+                           "is unknown, and the two must stay distinguishable")
+
+    def test_collision_resolution_still_uses_the_raw_match(self):
+        """Which column best matches a field NAME is a different question from
+        whether its unit is known, so the cap must not decide collisions.
+
+        Pinning the current behaviour: WGT is an exact synonym and scores 1.0,
+        while "Net Weight (lb)" scores 0.90 on containment, so the BARE column
+        wins and the unit-stating one is discarded. That is a real wrinkle,
+        recorded rather than fixed here: changing collision resolution changes
+        which column is mapped at all, which is a mapping change and not a
+        confidence change. See the PR for the follow-up.
+        """
+        df = pd.DataFrame([{"WGT": 10.0, "Net Weight (lb)": 11.0,
+                            "L": 1.0, "W": 1.0, "H": 1.0, "Monthly Demand": 5,
+                            "SKU": "S1"}])
+        _, report = extract(df, "two_weights.csv")
+        self.assertEqual(report["field_columns"]["unit_weight_lb"], "WGT")
+        # the cap applied to the reported number, not to the contest
+        self.assertEqual(report["field_match_confidence"]["unit_weight_lb"], 1.0)
+        self.assertEqual(report["field_confidence"]["unit_weight_lb"], 0.50)
+
+    def test_the_capped_value_is_what_reaches_the_store(self):
+        conn = rs.open_store(":memory:")
+        try:
+            df = pd.DataFrame([{"MATERIAL": "S1", "WGT": 10.0,
+                                "LENGTH_MM": 300, "WIDTH_MM": 150,
+                                "HEIGHT_MM": 100, "UNITS PER WEEK": 20}])
+            canon, report = extract(df, "wms.csv")
+            import json as _json
+            rs.record_batch(conn, _json.loads(canon.to_json(orient="records")),
+                            "b1", {"wms.csv": ("2026-03-01T00:00:00+00:00",
+                                               rs.DECLARED)},
+                            {"wms.csv": report})
+            row = conn.execute("SELECT confidence FROM observations "
+                               "WHERE field='unit_weight_lb'").fetchone()
+            self.assertEqual(row["confidence"], 0.50)
+        finally:
+            conn.close()
+
+
+class CapsCannotTouchTheGateTest(unittest.TestCase):
+    """The caps are safe only while no gating metric reads a confidence value.
+
+    This is a guard, not a description. If someone later adds a confidence
+    based floor or ceiling, the unit caps start moving the gate arithmetic and
+    this test is where they find out.
+    """
+
+    def test_no_gating_metric_is_confidence_based(self):
+        import eval_harness as eh
+        graded = (set(eh.FLOORS) | set(eh.FLOORS_V2) | set(eh.CEILINGS_V2)
+                  | set(eh.FLOORS_STORAGE))
+        offenders = [m for m in graded if "confidence" in m]
+        self.assertEqual(offenders, [],
+                         "a gating metric now reads confidence, so the unit "
+                         "caps can move the gate; re-measure before trusting "
+                         "any before/after comparison")
+
+    def test_the_scorers_grade_actions_and_tiers_only(self):
+        """Belt and braces: the harness source must not compute a metric from
+        a confidence column."""
+        source = open("eval_harness.py").read()
+        for forbidden in ('["confidence"]', "confidence >", "confidence <",
+                          "mean() ", ".confidence"):
+            if forbidden == "mean() ":
+                continue
+            self.assertNotIn(f"r[\"{forbidden}", source)
+        # confidence appears only where the v2 merge selects columns
+        self.assertEqual(source.count("confidence"), 1,
+                         "confidence should appear once, in the v2 column "
+                         "selection, and never in a metric")
 
 
 class ConfigTest(unittest.TestCase):
