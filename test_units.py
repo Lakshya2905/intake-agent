@@ -13,6 +13,7 @@ import unittest
 
 import pandas as pd
 
+import record_store as rs
 import units
 from extractor import extract, score_header, unit_provenance
 from schema import UNIT_ASSUMED, UNIT_DECLARED, UNIT_SENSITIVE_FIELDS
@@ -121,6 +122,95 @@ class FrozenSetSurfaceTest(unittest.TestCase):
         self.assertEqual(family_b["unit_weight_lb"], UNIT_ASSUMED)
         self.assertEqual(family_b["unit_length_in"], UNIT_DECLARED,
                          "only the weight is ambiguous in family (b)")
+
+
+class StoreProvenanceTest(unittest.TestCase):
+    """Unit provenance reaches the store the same way cell and confidence do."""
+
+    MAR = "2026-03-01T00:00:00+00:00"
+
+    def setUp(self):
+        self.conn = rs.open_store(":memory:")
+
+    def tearDown(self):
+        self.conn.close()
+
+    def record(self, report=None):
+        rs.record_batch(
+            self.conn,
+            [{"sku_id": "S1", "unit_weight_lb": 19.6, "unit_length_in": 12.0,
+              "source_file": "wms.csv", "source_row": 2}],
+            "b1", {"wms.csv": (self.MAR, rs.DECLARED)},
+            {"wms.csv": report} if report else None)
+        return {r["field"]: r["unit_source"] for r in
+                self.conn.execute("SELECT field, unit_source FROM observations")}
+
+    def test_provenance_is_stored_per_field(self):
+        got = self.record({"field_unit_source": {"unit_weight_lb": UNIT_ASSUMED,
+                                                 "unit_length_in": UNIT_DECLARED}})
+        self.assertEqual(got["unit_weight_lb"], UNIT_ASSUMED)
+        self.assertEqual(got["unit_length_in"], UNIT_DECLARED)
+
+    def test_absent_provenance_is_null_rather_than_guessed(self):
+        """A batch recorded without a mapping report has UNKNOWN provenance.
+        Defaulting it to declared would invent evidence; defaulting it to
+        assumed would invent doubt."""
+        got = self.record()
+        self.assertIsNone(got["unit_weight_lb"])
+
+    def test_an_unknown_provenance_value_is_refused(self):
+        with self.assertRaises(ValueError):
+            rs.record_observation(
+                self.conn, "S1", "unit_weight_lb", 1.0, "f.csv", "b1",
+                effective_at=self.MAR, effective_at_source=rs.DECLARED,
+                unit_source="probably_pounds")
+
+    def test_provenance_survives_into_the_status_view(self):
+        self.record({"field_unit_source": {"unit_weight_lb": UNIT_ASSUMED}})
+        row = self.conn.execute(
+            "SELECT unit_source FROM observation_status WHERE field='unit_weight_lb'"
+        ).fetchone()
+        self.assertEqual(row["unit_source"], UNIT_ASSUMED)
+
+    def test_an_older_store_migrates_without_inventing_provenance(self):
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "old.db"
+            old = sqlite3.connect(str(path))
+            old.executescript("""
+                CREATE TABLE observations (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT, sku_id TEXT NOT NULL,
+                  field TEXT NOT NULL, value TEXT, value_num REAL,
+                  source_file TEXT NOT NULL, source_cell TEXT,
+                  conversion_applied TEXT, confidence REAL,
+                  observed_at TEXT NOT NULL, effective_at TEXT NOT NULL,
+                  effective_at_source TEXT NOT NULL, batch_id TEXT NOT NULL);
+                CREATE TABLE observation_events (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  observation_id INTEGER NOT NULL, status TEXT NOT NULL,
+                  decided_by TEXT, decided_at TEXT NOT NULL, reason_code TEXT,
+                  batch_id TEXT, note TEXT);
+                INSERT INTO observations (sku_id, field, value, source_file,
+                  observed_at, effective_at, effective_at_source, batch_id)
+                  VALUES ('OLD-1','unit_weight_lb','19.6','legacy.csv',
+                          '2026-01-01T00:00:00+00:00','2026-01-01T00:00:00+00:00',
+                          'declared','old');
+                INSERT INTO observation_events (observation_id, status, decided_at)
+                  VALUES (1,'proposed','2026-01-01T00:00:00+00:00');
+            """)
+            old.commit()
+            old.close()
+
+            conn = rs.open_store(path)
+            row = conn.execute("SELECT unit_source FROM observations "
+                               "WHERE sku_id='OLD-1'").fetchone()
+            self.assertIsNone(row["unit_source"],
+                              "a pre-detection row has unknown provenance, "
+                              "and a backfilled guess would be the exact "
+                              "invention this column exists to prevent")
+            conn.close()
 
 
 class ConfigTest(unittest.TestCase):

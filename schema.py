@@ -86,6 +86,14 @@ CANONICAL_UNIT_EVIDENCE = {
 # Unit provenance for a mapped column.
 UNIT_DECLARED = "declared"      # the header states its unit, converted or not
 UNIT_ASSUMED = "assumed"        # no evidence anywhere; canonical was assumed
+# Inference upgrades an assumption when evidence supports one reading. Not yet
+# produced by anything: detection lands first, inference is a later slice.
+UNIT_INFERRED_CONVENTION = "inferred_source_convention"
+UNIT_INFERRED_INTERNAL = "inferred_internal"
+UNIT_INFERRED_PLAUSIBILITY = "inferred_plausibility"
+
+UNIT_SOURCES = (UNIT_DECLARED, UNIT_ASSUMED, UNIT_INFERRED_CONVENTION,
+                UNIT_INFERRED_INTERNAL, UNIT_INFERRED_PLAUSIBILITY)
 
 # Unit hints found in header text -> (canonical_note, multiplier to canonical unit)
 UNIT_CONVERSIONS = {
