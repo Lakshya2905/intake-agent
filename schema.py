@@ -59,6 +59,34 @@ HEADER_SYNONYMS = {
                     "hazmat y/n", "un class"],
 }
 
+# Fields whose meaning changes with the unit. A count is dimensionless: 12 per
+# case is 12 per case in any system, so units_per_case and cases_per_pallet are
+# not unit-sensitive and are never marked assumed.
+UNIT_SENSITIVE_FIELDS = ("unit_weight_lb", "case_weight_lb", "unit_length_in",
+                         "unit_width_in", "unit_height_in", "storage_sqft",
+                         "monthly_outbound")
+
+# Units ALREADY in canonical form. A header saying "(lb)" or "(in)" states its
+# unit plainly; it simply needs no conversion.
+#
+# UNIT_CONVERSIONS cannot serve this purpose. It is a conversion table, so it
+# lists only units that need converting and omits lb and in entirely. Treating
+# "no conversion found" as "no unit stated" would mark every explicitly
+# canonical header as an assumption, which is the opposite of the truth.
+CANONICAL_UNIT_EVIDENCE = {
+    "unit_weight_lb": ["lb", "lbs", "pound", "pounds"],
+    "case_weight_lb": ["lb", "lbs", "pound", "pounds"],
+    "unit_length_in": ["in", "inch", "inches"],
+    "unit_width_in": ["in", "inch", "inches"],
+    "unit_height_in": ["in", "inch", "inches"],
+    "storage_sqft": ["sqft", "sq ft", "square feet", "ft2"],
+    "monthly_outbound": ["monthly", "month", "months", "mo", "per month"],
+}
+
+# Unit provenance for a mapped column.
+UNIT_DECLARED = "declared"      # the header states its unit, converted or not
+UNIT_ASSUMED = "assumed"        # no evidence anywhere; canonical was assumed
+
 # Unit hints found in header text -> (canonical_note, multiplier to canonical unit)
 UNIT_CONVERSIONS = {
     "kg":  ("kg to lb",   2.20462),

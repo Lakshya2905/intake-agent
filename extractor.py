@@ -6,7 +6,9 @@ fallback hook is stubbed at the bottom for headers below the confidence floor.
 import re
 from difflib import SequenceMatcher
 import pandas as pd
-from schema import HEADER_SYNONYMS, UNIT_CONVERSIONS, CANONICAL_FIELDS
+from schema import (HEADER_SYNONYMS, UNIT_CONVERSIONS, CANONICAL_FIELDS,
+                    CANONICAL_UNIT_EVIDENCE, UNIT_SENSITIVE_FIELDS,
+                    UNIT_DECLARED, UNIT_ASSUMED)
 
 
 def _norm(h):
@@ -17,8 +19,35 @@ def _similarity(a, b):
     return SequenceMatcher(None, a, b).ratio()
 
 
+def _canonical_unit_stated(field, normalized, raw):
+    """Does this header state a unit that is already canonical?"""
+    for token in CANONICAL_UNIT_EVIDENCE.get(field, []):
+        if (re.search(rf"\b{re.escape(token)}\b", normalized)
+                or normalized.endswith(f"_{token}")
+                or f"({token})" in str(raw).lower()):
+            return True
+    return False
+
+
+def unit_provenance(field, unit_note, normalized, raw):
+    """Whether this column's unit is stated or assumed.
+
+    Returns declared, assumed, or None for fields where a unit does not apply.
+    A conversion note means the unit was stated and needed converting. A
+    canonical token means it was stated and did not. Neither means nobody said,
+    and the canonical reading is an assumption rather than a fact.
+    """
+    if field not in UNIT_SENSITIVE_FIELDS:
+        return None
+    if unit_note is not None:
+        return UNIT_DECLARED
+    if _canonical_unit_stated(field, normalized, raw):
+        return UNIT_DECLARED
+    return UNIT_ASSUMED
+
+
 def score_header(header):
-    """Return (best_field, confidence, unit_note, multiplier) for one source header."""
+    """Return (best_field, confidence, unit_note, multiplier, unit_source)."""
     h = _norm(header)
     best_field, best_score = None, 0.0
     for field, synonyms in HEADER_SYNONYMS.items():
@@ -35,7 +64,8 @@ def score_header(header):
         if re.search(rf"\b{token}\b", h) or h.endswith(f"_{token}") or f"({token})" in str(header).lower():
             unit_note, mult = note, m
             break
-    return best_field, round(best_score, 3), unit_note, mult
+    return (best_field, round(best_score, 3), unit_note, mult,
+            unit_provenance(best_field, unit_note, h, header))
 
 
 def map_headers(columns, confidence_floor=0.55):
@@ -45,9 +75,10 @@ def map_headers(columns, confidence_floor=0.55):
     """
     scored = {}
     for col in columns:
-        field, conf, note, mult = score_header(col)
+        field, conf, note, mult, unit_source = score_header(col)
         scored[col] = {"field": field, "confidence": conf,
-                       "unit_note": note, "multiplier": mult}
+                       "unit_note": note, "multiplier": mult,
+                       "unit_source": unit_source}
 
     # resolve collisions: same canonical field claimed by multiple columns
     by_field = {}
@@ -103,6 +134,11 @@ def extract(df, source_name, confidence_floor=0.55):
         "field_columns": field_columns,
         "field_confidence": {i["field"]: i["confidence"]
                              for col, i in mapping.items() if i["field"]},
+        # Unit provenance per mapped field: declared or assumed. Recorded
+        # here and consumed by later slices; nothing routes on it yet.
+        "field_unit_source": {i["field"]: i["unit_source"]
+                              for col, i in mapping.items()
+                              if i["field"] and i["unit_source"]},
         "unit_conversions": notes,
         "unmapped_columns": unmapped,
         "missing_required_fields": missing_required,
