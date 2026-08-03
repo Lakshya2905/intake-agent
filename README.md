@@ -72,7 +72,7 @@ Current output:
   outcome-sensitive cases:             3   <- family (e), unit decides the tier
 
 ===== STORAGE INVARIANTS (record store) =====
-  invariant tests passing:             205/205   floor 100%
+  invariant tests passing:             220/220   floor 100%
 
 ===== COMBINED =====
   gating metrics passing: 14/14
@@ -138,6 +138,10 @@ is the disclosure working.
   floors, and what each case is testing.
 - [record store spec](docs/record_store_spec.md): append-only observations,
   the review dashboard, output contracts, and the slice plan.
+- [eval v3 spec](docs/eval_v3_spec.md): the dimension trap, written after the
+  freeze for parity with v2.
+- [unit ambiguity spec](docs/unit_ambiguity_spec.md): detecting an unstated
+  unit, routing it by consequence, and what is deliberately still deferred.
 
 ## Ledger backend
 
