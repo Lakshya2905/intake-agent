@@ -42,7 +42,7 @@ def banner(st):
         f"resolve freely, nothing is shared with other visitors and all state "
         f"resets when the app restarts. There is no authentication, so the "
         f"reviewer name is a label rather than an identity.\n\n"
-        f"The demo is the doorway. The argument is the repository: two frozen "
+        f"The demo is the doorway. The argument is the repository: three frozen "
         f"eval sets, an append-only record store, and a ship gate that runs in "
         f"CI on every push. [{REPO_URL}]({REPO_URL})")
     # The hosting platform picks the interpreter, and its build log is not
