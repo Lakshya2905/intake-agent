@@ -105,6 +105,33 @@ surfaced in provenance, revocable by any contradicting decision (which drops
 the source back to assumed and flags the discrepancy). Conventions are
 per-source data, stored in the record store or alongside it, never global.
 
+## Deferred, with reasons (recorded 2026-08-03)
+
+Steps 1, 3, 4 and 5 are built. Steps 2 and 6 are deferred, not abandoned, and
+each waits on something that does not exist yet rather than on appetite.
+
+STEP 2, THE EVIDENCE HIERARCHY. Internal consistency needs cross-checkable
+fields: case weight against units-per-case. Measured across every frozen set,
+case_weight_lb is absent from all three v1 files and from v2 and v3. The rule
+therefore cannot fire against anything currently frozen, so building it would
+ship untested code guarded by no case. It waits on its own fixtures: a v4 trap
+carrying case weight and units-per-case, frozen red the way v2 and v3 were,
+so the rule has something to be right about before it exists.
+
+Cross-field plausibility has the same shape. The bands in units.yaml are
+provisional and generous by design, and calibrating them against three
+hand-authored sets would fit the bands to the fixtures rather than to reality.
+
+STEP 6, THE LEARNING LOOP. Per-source conventions are meant to be DERIVED from
+a stream of reviewer unit decisions: N consistent confirmations for a source
+and field class, zero contradictions. No such stream exists. Every unit
+decision in the system today was made by a seed script or a test. Building the
+learner now would mean inventing the decisions it learns from, which is the
+one thing this spec forbids everywhere else. It waits on organic review
+traffic.
+
+Both remain specified above. Neither is started.
+
 ## Out of scope
 
 - OCR, PDFs, new adapters, EDI. Tabular sources only.

@@ -150,12 +150,71 @@ class DemoSeedTest(unittest.TestCase):
                              list(baseline.iterdir()) + list(refresh.iterdir()))
             self.assertEqual(written, sorted(["demo_vendor_june.csv",
                                               "demo_vendor_july.csv",
-                                              "demo_wms_july.csv"]))
+                                              "demo_wms_july.csv",
+                                              "demo_wms_no_units.csv"]))
             # demo SKUs, not the frozen sets' fixtures
             text = (refresh / "demo_vendor_july.csv").read_text()
             self.assertIn("SKU-1001", text)
             for frozen in ("V2A-", "V2C-", "DDD-", "EEE-", "FFF-"):
                 self.assertNotIn(frozen, text)
+
+
+class DemoUnitAmbiguityTest(unittest.TestCase):
+    """The honesty machinery has to be visible in the demo.
+
+    Flagging what the system does not know is its most distinctive behaviour,
+    and every other demo fixture states its units, so without this the demo
+    showed everything except the part worth showing.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        import units
+        cls.units = units
+        cls._tmp = tempfile.TemporaryDirectory()
+        root = cls._tmp.name
+        demo_seed.seed(root, os.path.join(root, "records.db"),
+                       os.path.join(root, "ledger.db"))
+        import pandas as pd
+        staged = pd.read_csv(os.path.join(root, "staged", "staged_review.csv"))
+        cls.cards = units.ambiguity_cards(staged.to_dict(orient="records"))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def test_one_grouped_confirmation_is_rendered(self):
+        self.assertEqual(len(self.cards["groups"]), 1)
+        card = self.cards["groups"][0]
+        self.assertEqual(card["count"], 4)
+        self.assertIn("confirm once", self.units.group_label(card))
+
+    def test_the_grouped_readings_agree_which_is_why_they_group(self):
+        tiers = set(self.cards["groups"][0]["tiers"].values())
+        self.assertEqual(len(tiers), 1,
+                         "these group precisely because the unit does not "
+                         "change the answer")
+
+    def test_one_straddler_is_elevated_with_both_readings_shown(self):
+        self.assertEqual(len(self.cards["individual"]), 1)
+        card = self.cards["individual"][0]
+        self.assertEqual(card["sku_id"], "SKU-2005")
+        self.assertEqual(card["tiers"],
+                         {"weight lb": "Large Standard",
+                          "weight kg": "Heavy Standard"})
+        self.assertTrue(card["outcome_sensitive"])
+
+    def test_the_straddler_is_not_hidden_inside_the_group(self):
+        grouped = {m["sku_id"] for c in self.cards["groups"]
+                   for m in c["members"]}
+        self.assertNotIn("SKU-2005", grouped)
+
+    def test_fixtures_that_state_their_units_produce_no_cards(self):
+        """The other demo sources must stay clean, or the cards stop meaning
+        anything."""
+        sources = {c["source_file"] for c in self.cards["groups"]}
+        sources |= {c["source_file"] for c in self.cards["individual"]}
+        self.assertEqual(sources, {"demo_wms_no_units.csv"})
 
 
 if __name__ == "__main__":
