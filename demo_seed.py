@@ -18,6 +18,13 @@ What a seeded session contains:
                    corroboration and do not appear.
   change history   approved values with their approver, plus a human tier
                    override whose author differs from its approver
+  unit assumptions one grouped confirmation where every reading of a bare WGT
+                   column lands the same tier, and one straddler where the
+                   unit decides the tier and both readings are shown
+
+The unit assumption cards matter most here. Flagging what the system does not
+know is its most distinctive behaviour and it was invisible in the demo,
+because every other fixture states its units.
 """
 from pathlib import Path
 
@@ -29,6 +36,11 @@ from graph import run_graph
 
 HEADERS = ["Item Code", "Material Description", "Net Weight (lb)",
            "Length (in)", "Width (in)", "Height (in)", "Monthly Demand"]
+
+# A source that states no weight unit. Dimensions still state theirs, so the
+# weight is the only thing in doubt and the cards stay legible.
+BARE_HEADERS = ["MATERIAL", "PROD_DESC", "WGT",
+                "Length (in)", "Width (in)", "Height (in)", "Monthly Demand"]
 
 DIMS = (12.0, 6.0, 4.0)
 
@@ -66,13 +78,27 @@ REFRESH_B = [
     ("SKU-1011", "Vero Hub 17", 20.40, 880),
 ]
 
+# A third source in the same batch whose weight column is a bare WGT. Read as
+# pounds or as kilograms, the first four land the same tier, so they collapse
+# into ONE grouped confirmation. The last one straddles the 20lb line: as lb it
+# is Large Standard, as kg it is Heavy Standard, so it is elevated to its own
+# card with both readings shown and neither preselected.
+BARE_UNITS = [
+    ("SKU-2001", "Halo Bracket 2", 2.00, 210),   # kg reading 4.41lb, same tier
+    ("SKU-2002", "Halo Bracket 5", 2.50, 240),   # kg reading 5.51lb, same tier
+    ("SKU-2003", "Halo Bracket 9", 3.00, 270),   # kg reading 6.61lb, same tier
+    ("SKU-2004", "Halo Bracket 12", 3.50, 300),  # kg reading 7.72lb, same tier
+    ("SKU-2005", "Halo Bracket 40", 9.50, 330),  # kg reading 20.94lb: TIER FLIP
+]
 
-def _frame(rows):
+
+def _frame(rows, headers=None):
+    headers = headers or HEADERS
     return pd.DataFrame([{
-        HEADERS[0]: sku, HEADERS[1]: desc,
-        HEADERS[2]: "" if weight is None else weight,
-        HEADERS[3]: DIMS[0], HEADERS[4]: DIMS[1], HEADERS[5]: DIMS[2],
-        HEADERS[6]: monthly,
+        headers[0]: sku, headers[1]: desc,
+        headers[2]: "" if weight is None else weight,
+        headers[3]: DIMS[0], headers[4]: DIMS[1], headers[5]: DIMS[2],
+        headers[6]: monthly,
     } for sku, desc, weight, monthly in rows])
 
 
@@ -86,6 +112,8 @@ def write_fixtures(root):
     _frame(BASELINE).to_csv(baseline / "demo_vendor_june.csv", index=False)
     _frame(REFRESH_A).to_csv(refresh / "demo_vendor_july.csv", index=False)
     _frame(REFRESH_B).to_csv(refresh / "demo_wms_july.csv", index=False)
+    _frame(BARE_UNITS, BARE_HEADERS).to_csv(
+        refresh / "demo_wms_no_units.csv", index=False)
     return baseline, refresh
 
 
