@@ -1,0 +1,74 @@
+# Unit ambiguity configuration.
+#
+# Config, not code, per docs/unit_ambiguity_spec.md: thresholds and bands are
+# calibration, and calibration is data's job later. Every value here is
+# PROVISIONAL and set to the spec's suggested starting point.
+#
+# Only `version` and the shape are load-bearing in this slice. Detection
+# records whether a unit was declared or assumed and stops there; caps,
+# candidate readings and plausibility bands are consumed by later slices.
+# They live here now so the shape can be reviewed before anything routes on it.
+
+version: 1
+
+# Confidence ceilings by unit provenance. Confidence stops meaning "I
+# recognized the column" and starts meaning "I know what this value means", so
+# a value whose unit nobody stated cannot read as well understood.
+# null means uncapped.
+confidence_caps:
+  declared: null
+  inferred_source_convention: null
+  inferred_internal: 0.90
+  inferred_plausibility: 0.80
+  assumed: 0.50
+
+# The readings to test when a unit was assumed. The first entry is the
+# canonical reading the extractor already applied; the others are what the
+# value would mean under the alternative units a source might plausibly use.
+# Multipliers convert TO canonical.
+candidate_units:
+  unit_weight_lb:
+    lb: 1.0
+    kg: 2.20462
+  case_weight_lb:
+    lb: 1.0
+    kg: 2.20462
+  unit_length_in:
+    in: 1.0
+    cm: 0.393701
+    mm: 0.0393701
+  unit_width_in:
+    in: 1.0
+    cm: 0.393701
+    mm: 0.0393701
+  unit_height_in:
+    in: 1.0
+    cm: 0.393701
+    mm: 0.0393701
+  storage_sqft:
+    sqft: 1.0
+    sqm: 10.7639
+  monthly_outbound:
+    month: 1.0
+    week: 4.345
+    year: 0.0833333
+
+# Cross-field plausibility. Deliberately generous: this rules out absurdity,
+# it does not pick winners. If both readings are plausible, or neither is,
+# there is no inference and the assumption stands bare.
+plausibility:
+  density_lb_per_cubic_ft:
+    min: 0.3
+    max: 700.0
+
+# Internal consistency: when a file carries cross-checkable fields, test which
+# reading makes the arithmetic cohere within this relative tolerance.
+internal_consistency:
+  tolerance: 0.10
+
+# The learning loop. A reviewer-confirmed convention applies to one source
+# only after this many consistent confirmations with zero contradictions.
+# Conventions are earned per source or not at all; there are no global unit
+# defaults.
+source_conventions:
+  confirmations_required: 3
