@@ -6,6 +6,7 @@ fallback hook is stubbed at the bottom for headers below the confidence floor.
 import re
 from difflib import SequenceMatcher
 import pandas as pd
+import units
 from schema import (HEADER_SYNONYMS, UNIT_CONVERSIONS, CANONICAL_FIELDS,
                     CANONICAL_UNIT_EVIDENCE, UNIT_SENSITIVE_FIELDS,
                     UNIT_DECLARED, UNIT_ASSUMED)
@@ -44,6 +45,22 @@ def unit_provenance(field, unit_note, normalized, raw):
     if _canonical_unit_stated(field, normalized, raw):
         return UNIT_DECLARED
     return UNIT_ASSUMED
+
+
+def capped_confidence(match_confidence, unit_source, cfg=None):
+    """Confidence in what a value MEANS, not in how well its header matched.
+
+    Header-match quality says we found the right column. It says nothing about
+    whether the number in it is pounds or kilograms. When the unit was assumed,
+    the ceiling from config/units.yaml applies, so a value nobody stated the
+    unit of can no longer report perfect confidence.
+
+    Fields with no unit to state pass through untouched.
+    """
+    if unit_source is None:
+        return match_confidence
+    cap = units.confidence_cap(unit_source, cfg)
+    return match_confidence if cap is None else min(match_confidence, cap)
 
 
 def score_header(header):
@@ -132,8 +149,16 @@ def extract(df, source_name, confidence_floor=0.55):
         "source": source_name,
         "mapping": {c: {k: v for k, v in i.items()} for c, i in mapping.items()},
         "field_columns": field_columns,
-        "field_confidence": {i["field"]: i["confidence"]
+        # Capped by unit provenance: this is confidence in the value's
+        # meaning, which is what downstream consumers act on. Collision
+        # resolution above deliberately still uses the raw header-match score,
+        # because which column best matches a field name is a different
+        # question from whether its unit is known.
+        "field_confidence": {i["field"]: capped_confidence(i["confidence"],
+                                                           i["unit_source"])
                              for col, i in mapping.items() if i["field"]},
+        "field_match_confidence": {i["field"]: i["confidence"]
+                                   for col, i in mapping.items() if i["field"]},
         # Unit provenance per mapped field: declared or assumed. Recorded
         # here and consumed by later slices; nothing routes on it yet.
         "field_unit_source": {i["field"]: i["unit_source"]
