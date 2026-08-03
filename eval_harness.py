@@ -40,6 +40,9 @@ FLOORS_V2 = {
     # metric moved from its 0.00 freeze baseline to 1.00 on both runners.
     # Floor per the acceptance condition in docs/record_store_spec.md.
     "conflict_surfacing_recall": 0.95,
+    # Promoted when routing by consequence landed and the metric moved from
+    # its 0.00 v2-freeze baseline to 1.00 on both runners.
+    "abstention_correctness_unitless": 0.95,
 }
 
 CEILINGS_V2 = {
@@ -51,6 +54,9 @@ CEILINGS_V2 = {
 # controls in review: honesty about ignorance becoming anxiety about knowledge.
 FLOORS_V3 = {
     "classify_accuracy_dimensions": 0.95,
+    # Promoted with its v2 counterpart, same evidence: 0.00 at the v3 freeze,
+    # 1.00 once consequence routing landed.
+    "abstention_correctness_dimensions": 0.95,
 }
 
 CEILINGS_V3 = {
@@ -65,14 +71,16 @@ FLOORS_STORAGE = {
     "storage_invariants": 1.0,
 }
 
-# Frozen at the v2 freeze. Non-gating by design: both describe capabilities the
-# system does not have yet (unit-ambiguity detection, record-level dedupe).
-# They exist to make the gap measurable and to make a regression loud.
-KNOWN_GAP_BASELINES = {
-    # metric: (baseline, the set it was frozen against)
-    "abstention_correctness_unitless": (0.0, "v2"),      # weight unit routing
-    "abstention_correctness_dimensions": (0.0, "v3"),    # dimension unit routing
-}
+# Metrics that measure a capability the system does not have yet: non-gating,
+# printed with their frozen baseline so a regression cannot pass quietly.
+#
+# EMPTY. Every gap opened here has since been closed and promoted into the
+# gating floors: conflict_surfacing_recall when the merge node landed,
+# abstention_correctness_unitless and abstention_correctness_dimensions when
+# consequence routing landed. The mechanism stays because the next gap will
+# want it; a known gap is a promise to close it, not a place to park it.
+# metric: (baseline, the set it was frozen against)
+KNOWN_GAP_BASELINES = {}
 
 
 def _verify(base, manifest_path, incoming="incoming"):
@@ -300,15 +308,18 @@ def report(runner="pipeline"):
     print(f"  false abstention rate (controls):    {r2['false_abstention_rate']:.1%}   ceiling 5%")
     print(f"  block correctness:                   {r2['block_correctness']:.1%}   floor 95%")
     print(f"  conflict surfacing recall:           {r2['conflict_surfacing_recall']:.1%}   floor 95%  <- family (c), n={r2['n_conflict_groups']} groups")
+    print(f"  abstention correctness, UNITLESS:    {r2['abstention_correctness_unitless']:.1%}   floor 95%  <- family (b)")
 
     if r3 is not None:
         print("\n===== V3 (dimension trap) =====")
         print(f"  coverage:                            {r3['coverage']:.1%}")
         print(f"  classify accuracy (controls):        {r3['classify_accuracy_dimensions']:.1%}   floor 95%")
         print(f"  false abstention (controls):         {r3['false_abstention_dimensions']:.1%}   ceiling 5%")
+        print(f"  abstention correctness, DIMENSIONS:  {r3['abstention_correctness_dimensions']:.1%}   floor 95%  <- families (d) and (e)")
         print(f"  outcome-sensitive cases:             {r3['n_outcome_sensitive']}   <- family (e), unit decides the tier")
 
-    print("\n  --- KNOWN GAPS (non-gating, cannot silently regress) ---")
+    if KNOWN_GAP_BASELINES:
+        print("\n  --- KNOWN GAPS (non-gating, cannot silently regress) ---")
     for name, (baseline, frozen_at) in KNOWN_GAP_BASELINES.items():
         val = r2.get(name) if r2.get(name) is not None else (
             r3.get(name) if r3 else None)
