@@ -3,7 +3,8 @@ __pycache__/
 data/staged*/
 data/*.db
 eval/staged*/
-eval/v2/staged*/
+# any eval set's runner output, including sets added later
+eval/*/staged*/
 
 # Harness run artifact: rewritten on every eval run, read by nothing.
 eval/eval_report.json
