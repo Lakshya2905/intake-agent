@@ -344,5 +344,127 @@ class ConfigTest(unittest.TestCase):
             self.assertEqual(multipliers[0], 1.0, field)
 
 
+
+
+class ConsequenceRoutingTest(unittest.TestCase):
+    """Ambiguity is dangerous only when the readings disagree about the tier."""
+
+    INSENSITIVE = {"unit_weight_lb": 10.0, "unit_length_in": 5.0,
+                   "unit_width_in": 3.0, "unit_height_in": 2.0}
+    SENSITIVE = {"unit_weight_lb": 10.0, "unit_length_in": 20.0,
+                 "unit_width_in": 10.0, "unit_height_in": 6.0}
+
+    def test_agreeing_readings_are_low_severity(self):
+        v = units.route(self.INSENSITIVE, units.DIM_FIELDS)
+        self.assertEqual(v["severity"], units.LOW)
+        self.assertFalse(v["outcome_sensitive"])
+        self.assertEqual(len(set(v["tiers"].values())), 1)
+
+    def test_disagreeing_readings_are_individual(self):
+        v = units.route(self.SENSITIVE, units.DIM_FIELDS)
+        self.assertEqual(v["severity"], units.INDIVIDUAL)
+        self.assertTrue(v["outcome_sensitive"])
+        self.assertIn("Heavy Standard", v["tiers"].values())
+        self.assertIn("Large Standard", v["tiers"].values())
+
+    def test_dimensions_move_together(self):
+        """L, W and H share one unit. Testing them independently would invent
+        readings no source would ever produce, like inches by centimetres."""
+        tiers = units.candidate_tiers(self.SENSITIVE, units.DIM_FIELDS)
+        self.assertEqual(sorted(tiers), ["dims cm", "dims in", "dims mm"])
+
+    def test_weight_ambiguity_is_its_own_group(self):
+        record = {"unit_weight_lb": 9.2, "unit_length_in": 12.0,
+                  "unit_width_in": 6.0, "unit_height_in": 4.0}
+        v = units.route(record, ["unit_weight_lb"])
+        self.assertEqual(sorted(v["tiers"]), ["weight kg", "weight lb"])
+        self.assertTrue(v["outcome_sensitive"],
+                        "9.2 as lb is Large Standard, as kg crosses the 20lb line")
+
+    def test_incomplete_measurements_yield_no_readings(self):
+        v = units.route({"unit_weight_lb": None}, ["unit_weight_lb"])
+        self.assertEqual(v["tiers"], {})
+        self.assertFalse(v["outcome_sensitive"])
+
+
+class AnnotationTest(unittest.TestCase):
+    """AUTO-OK unreachable by construction, not by threshold."""
+
+    def frame(self):
+        return pd.DataFrame([
+            {"sku_id": "S1", "source_file": "bare.csv", "unit_weight_lb": 10.0,
+             "validation_flags": ""},
+            {"sku_id": "S2", "source_file": "stated.csv", "unit_weight_lb": 10.0,
+             "validation_flags": ""}])
+
+    SOURCES = {"bare.csv": {"unit_weight_lb": UNIT_ASSUMED},
+               "stated.csv": {"unit_weight_lb": UNIT_DECLARED}}
+
+    def test_only_assumed_fields_are_flagged(self):
+        out = units.annotate_unit_assumptions(self.frame(), self.SOURCES)
+        self.assertEqual(list(out["validation_flags"]),
+                         ["unit_assumed:unit_weight_lb", ""])
+
+    def test_existing_flags_are_preserved(self):
+        df = self.frame()
+        df.loc[0, "validation_flags"] = "conflict:unit_weight_lb"
+        out = units.annotate_unit_assumptions(df, self.SOURCES)
+        self.assertEqual(out["validation_flags"][0],
+                         "conflict:unit_weight_lb;unit_assumed:unit_weight_lb")
+
+    def test_a_flagged_row_can_never_be_auto_ok(self):
+        """review_status reads validation_flags, so no confidence number and
+        no tunable cutoff can let an assumed unit through."""
+        from classifier import classify, validate
+        df = pd.DataFrame([{
+            "sku_id": "S1", "source_file": "bare.csv", "unit_weight_lb": 10.0,
+            "unit_length_in": 12.0, "unit_width_in": 6.0,
+            "unit_height_in": 4.0, "monthly_outbound": 100}])
+        df = validate(df)
+        df = units.annotate_unit_assumptions(df, self.SOURCES)
+        classified, _ = classify(df)
+        self.assertEqual(classified["review_status"][0], "NEEDS REVIEW")
+
+    def test_assumed_fields_reads_back_what_was_written(self):
+        self.assertEqual(
+            units.assumed_fields("conflict:x;unit_assumed:unit_weight_lb"),
+            ["unit_weight_lb"])
+        self.assertEqual(units.assumed_fields(""), [])
+        self.assertEqual(units.assumed_fields(None), [])
+
+
+class AmbiguityCardTest(unittest.TestCase):
+    def records(self, n=3):
+        out = []
+        for i in range(n):
+            out.append({"sku_id": f"S{i}", "source_file": "bare.csv",
+                        "validation_flags": "unit_assumed:unit_length_in;"
+                                            "unit_assumed:unit_width_in;"
+                                            "unit_assumed:unit_height_in",
+                        "unit_weight_lb": 10.0, "unit_length_in": 5.0,
+                        "unit_width_in": 3.0, "unit_height_in": 2.0})
+        return out
+
+    def test_insensitive_rows_collapse_to_one_card_per_source_and_field(self):
+        cards = units.ambiguity_cards(self.records(40))
+        self.assertEqual(len(cards["groups"]), 1, "confirm once, not 40 times")
+        self.assertEqual(cards["groups"][0]["count"], 40)
+        self.assertEqual(cards["individual"], [])
+        self.assertIn("40 records, confirm once",
+                      units.group_label(cards["groups"][0]))
+
+    def test_a_sensitive_row_is_elevated_out_of_the_group(self):
+        rows = self.records(3)
+        rows[1].update({"unit_length_in": 20.0, "unit_width_in": 10.0,
+                        "unit_height_in": 6.0})
+        cards = units.ambiguity_cards(rows)
+        self.assertEqual(cards["groups"][0]["count"], 2)
+        self.assertEqual(len(cards["individual"]), 1)
+        self.assertEqual(cards["individual"][0]["sku_id"], "S1")
+
+    def test_rows_without_an_assumption_produce_no_card(self):
+        cards = units.ambiguity_cards([{"sku_id": "S1", "validation_flags": ""}])
+        self.assertEqual(cards, {"groups": [], "individual": []})
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

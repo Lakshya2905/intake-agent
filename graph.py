@@ -26,6 +26,7 @@ from langgraph.types import interrupt, Command
 
 import record_store as rs
 import review_queue
+import units
 from config import open_checkpointer, describe
 from extractor import extract
 from classifier import validate, classify
@@ -128,6 +129,11 @@ def node_validate(state: IntakeState) -> IntakeState:
     conflicts = {tuple(k.split("|", 1)): v
                  for k, v in (state.get("conflicts") or {}).items()}
     df = rs.annotate_conflicts(df, conflicts)
+    # an assumed unit is a validation finding too, and flagging it here is what
+    # makes AUTO-OK unreachable for those rows by construction
+    df = units.annotate_unit_assumptions(
+        df, {name: (report or {}).get("field_unit_source")
+             for name, report in (state.get("provenance_by_file") or {}).items()})
     return {"records": _df_to_records(df)}
 
 

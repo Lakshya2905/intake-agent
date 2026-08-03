@@ -10,6 +10,7 @@ from pathlib import Path
 import pandas as pd
 import record_store as rs
 import review_queue
+import units
 from extractor import extract
 from classifier import validate, classify
 
@@ -85,6 +86,9 @@ def run(boundary_margin=0.05, incoming=INCOMING, staged=STAGED,
     finally:
         conn.close()
     all_rows = rs.annotate_conflicts(all_rows, conflicts)
+    all_rows = units.annotate_unit_assumptions(
+        all_rows, {name: (report or {}).get("field_unit_source")
+                   for name, report in provenance.items()})
     log["conflicts"] = {f"{s}|{f}": v for (s, f), v in conflicts.items()}
 
     # ---- Classify ----
