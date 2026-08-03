@@ -23,6 +23,7 @@ import pandas as pd
 import streamlit as st
 from langgraph.types import Command
 
+import demo
 import record_store as rs
 import review_queue as rq
 import severity
@@ -41,12 +42,16 @@ REASON_CODES = ["measurement corrected at dock", "source data wrong",
 
 # ---------------- Ledger access (pure, no Streamlit) ----------------
 
-def open_ledger_app():
+def open_ledger_app(ledger_path=None):
     """Bind a compiled graph to the configured checkpointer. Returns the app
     and an ExitStack holding the connection open, so the caller controls its
-    lifetime; Streamlit keeps it for the life of the session."""
+    lifetime; Streamlit keeps it for the life of the session.
+
+    ledger_path overrides the configured location, which the demo uses to give
+    each browser session its own sandbox inside one container."""
     stack = ExitStack()
-    return build_graph(stack.enter_context(open_checkpointer())), stack
+    saver = stack.enter_context(open_checkpointer(sqlite_path=ledger_path))
+    return build_graph(saver), stack
 
 
 def thread_ids(app):
@@ -114,7 +119,8 @@ def view_flags_queue(conn):
                 st.dataframe(pd.DataFrame(card["bulk_members"])[
                     ["sku_id", "field", "current", "proposed", "source_file"]],
                     width="stretch", height=240)
-            reviewer = st.text_input("Reviewer name", key=f"gr{i}")
+            reviewer = st.text_input("Reviewer name", key=f"gr{i}",
+                                     value=demo.default_reviewer())
             reason = st.text_input("Reason (optional for within-tolerance)",
                                    key=f"gx{i}")
             if st.button(f"Approve all {card['bulk_count']}", type="primary",
@@ -146,7 +152,8 @@ def view_flags_queue(conn):
             elif change["tier_unknown"]:
                 st.info("Tier impact unknown: this SKU has no complete set of "
                         "measurements yet.")
-            rev = st.text_input("Reviewer", key=f"ir{i}")
+            rev = st.text_input("Reviewer", key=f"ir{i}",
+                                value=demo.default_reviewer())
             rsn = st.selectbox("Reason code", REASON_CODES, key=f"is{i}")
             ok, no = st.columns(2)
             if ok.button("Approve", key=f"ia{i}", disabled=not rev):
@@ -176,7 +183,8 @@ def view_flags_queue(conn):
             st.warning(ovr.get("invalidation_note") or
                        "the measurements this was decided against have changed")
             st.caption(f"decided against basis: {ovr.get('basis')}")
-            rev = st.text_input("Reviewer", key=f"sr{i}")
+            rev = st.text_input("Reviewer", key=f"sr{i}",
+                                value=demo.default_reviewer())
             rsn = st.selectbox("Reason code", REASON_CODES, key=f"ss{i}")
             keep, drop = st.columns(2)
             if keep.button("Reaffirm override", key=f"sk{i}", disabled=not rev):
@@ -204,7 +212,8 @@ def view_flags_queue(conn):
                 st.write(f"- **{m['value']}**  ({m['source_file']}, eff "
                          f"{m['effective_at']}, {m['effective_at_source']})")
             st.caption("No value is preselected. Choosing is the decision.")
-            rev = st.text_input("Reviewer", key=f"cr{i}")
+            rev = st.text_input("Reviewer", key=f"cr{i}",
+                                value=demo.default_reviewer())
             rsn = st.selectbox("Reason code", REASON_CODES, key=f"cs{i}")
             cols = st.columns(len(conflict["members"]))
             for j, m in enumerate(conflict["members"]):
@@ -274,10 +283,15 @@ def main():
                "screen. v1 runs at 100% review. Approving resumes the graph "
                "thread that raised the review interrupt.")
 
-    st.caption(describe())
-
-    conn = rs.open_store()
-    rs.freeze_legacy_override_log(OVERRIDES)
+    demo.banner(st)
+    ledger_path = None
+    if demo.is_demo():
+        store_path, ledger_path = demo.session_sandbox(st)
+        conn = rs.open_store(store_path)
+    else:
+        st.caption(describe())
+        conn = rs.open_store()
+        rs.freeze_legacy_override_log(OVERRIDES)
     flags_tab, history_tab, approvals_tab = st.tabs(
         ["Flags queue", "Change history", "Approvals"])
     with flags_tab:
@@ -285,14 +299,15 @@ def main():
     with history_tab:
         view_change_history(conn)
     with approvals_tab:
-        rs.export_override_log(conn, OVERRIDES)
-        view_approvals(conn)
+        if not demo.is_demo():
+            rs.export_override_log(conn, OVERRIDES)
+        view_approvals(conn, ledger_path)
 
 
-def view_approvals(conn):
+def view_approvals(conn, ledger_path=None):
     """View 3. The existing batch flow for first-time records, unchanged in
     spirit: approval resumes the graph thread."""
-    app, _ledger = open_ledger_app()
+    app, _ledger = open_ledger_app(ledger_path)
     reviews = pending_reviews(app)
 
     if not reviews:
@@ -354,7 +369,8 @@ def view_approvals(conn):
                     new_tier = st.selectbox("Tier", TIERS, key=f"t{idx}")
                     reason = st.selectbox("Reason code", REASON_CODES, key=f"r{idx}")
                     note = st.text_input("Note", key=f"n{idx}")
-                    reviewer_name = st.text_input("Reviewer", key=f"rv{idx}")
+                    reviewer_name = st.text_input("Reviewer", key=f"rv{idx}",
+                                                  value=demo.default_reviewer())
                     if st.button("Log override", key=f"b{idx}"):
                         # A reviewer asserting a tier is a human-sourced
                         # observation, so it goes through the same append-only
@@ -386,7 +402,8 @@ def view_approvals(conn):
     st.dataframe(clean[["sku_id", "description", "tier", "velocity_band",
                         "handling_group", "confidence", "source_file"]],
                  width="stretch", height=260)
-    reviewer = st.text_input("Reviewer name (required to submit)")
+    reviewer = st.text_input("Reviewer name (required to submit)",
+                             value=demo.default_reviewer())
     if st.button(f"Approve and submit {len(clean)} clean records", type="primary",
                  disabled=not reviewer):
         result = resume_with_decision(app, cfg,

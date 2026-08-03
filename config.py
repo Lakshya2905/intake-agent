@@ -66,19 +66,23 @@ def describe():
 
 
 @contextmanager
-def open_checkpointer(backend=None):
+def open_checkpointer(backend=None, sqlite_path=None):
     """Yield a LangGraph checkpointer for the configured backend.
 
     Context-managed because Postgres holds a real connection that must be
     released. SQLite is managed the same way so callers have one shape to
     learn and no branch of their own.
+
+    sqlite_path overrides the configured location for one call. It exists for
+    the public demo, where each browser session needs its own sandbox inside a
+    single container, and env vars are process-global so cannot express that.
     """
     backend = backend or checkpointer_backend()
 
     if backend == SQLITE:
         import sqlite3
         from langgraph.checkpoint.sqlite import SqliteSaver
-        path = ledger_db_path()
+        path = Path(sqlite_path) if sqlite_path else ledger_db_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(path), check_same_thread=False)
         try:
@@ -93,7 +97,7 @@ def open_checkpointer(backend=None):
     except ImportError as e:
         raise ImportError(
             "Postgres checkpointer selected but langgraph-checkpoint-postgres "
-            "is not installed. pip install -r requirements-langgraph.txt") from e
+            "is not installed. pip install -r requirements.txt") from e
     with PostgresSaver.from_conn_string(postgres_url()) as saver:
         saver.setup()  # idempotent: creates the checkpoint tables on first use
         yield saver
