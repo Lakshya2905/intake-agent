@@ -26,6 +26,8 @@ import sqlite3
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+from schema import UNIT_SOURCES
+
 ROOT = Path(__file__).parent
 DEFAULT_STORE = ROOT / "data" / "records.db"
 
@@ -95,6 +97,14 @@ CREATE TABLE IF NOT EXISTS observations (
     -- approved it: the same person does both in today's UI, but that is a
     -- property of the UI and must not be inferred from the data.
     declared_by         TEXT,
+    -- Whether the source stated this value's unit or the canonical reading
+    -- was assumed. NULL means not recorded: observations written before
+    -- detection existed have unknown provenance, and backfilling them with a
+    -- guess would invent the very thing this column exists to expose.
+    unit_source         TEXT
+        CHECK (unit_source IS NULL OR unit_source IN
+               ('declared','assumed','inferred_source_convention',
+                'inferred_internal','inferred_plausibility')),
     CHECK (kind <> 'human_declared'
            OR (declared_by IS NOT NULL AND length(trim(declared_by)) > 0))
 );
@@ -369,6 +379,10 @@ def _migrate(conn):
         conn.execute("ALTER TABLE observations ADD COLUMN basis TEXT")
     if "declared_by" not in obs_cols:
         conn.execute("ALTER TABLE observations ADD COLUMN declared_by TEXT")
+    if "unit_source" not in obs_cols:
+        # Nullable on purpose: rows written before detection existed have
+        # unknown unit provenance, not assumed provenance.
+        conn.execute("ALTER TABLE observations ADD COLUMN unit_source TEXT")
 
 
 def init_schema(conn):
@@ -395,7 +409,8 @@ def record_observation(conn, sku_id, field, value, source_file, batch_id,
                        effective_at, effective_at_source,
                        source_cell=None, conversion_applied=None,
                        confidence=None, observed_at=None,
-                       kind=KIND_SOURCE, basis=None, declared_by=None):
+                       kind=KIND_SOURCE, basis=None, declared_by=None,
+                       unit_source=None):
     """Append one observed fact and its automatic 'proposed' event.
 
     effective_at and effective_at_source come from resolve_effective_at; they
@@ -406,6 +421,8 @@ def record_observation(conn, sku_id, field, value, source_file, batch_id,
         raise ValueError(f"unknown effective_at_source: {effective_at_source!r}")
     if kind not in KINDS:
         raise ValueError(f"unknown observation kind: {kind!r}")
+    if unit_source is not None and unit_source not in UNIT_SOURCES:
+        raise ValueError(f"unknown unit_source: {unit_source!r}")
     if kind == KIND_HUMAN and basis is None:
         raise ValueError(
             "a human_declared observation must carry the basis it was decided "
@@ -419,14 +436,15 @@ def record_observation(conn, sku_id, field, value, source_file, batch_id,
             """INSERT INTO observations
                (sku_id, field, value, value_num, source_file, source_cell,
                 conversion_applied, confidence, observed_at, effective_at,
-                effective_at_source, batch_id, kind, basis, declared_by)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                effective_at_source, batch_id, kind, basis, declared_by,
+                unit_source)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (sku_id, field, None if value is None else str(value),
              _to_num(value), source_file, source_cell, conversion_applied,
              confidence, observed_at or _now(), effective_at,
              effective_at_source, batch_id, kind,
              None if basis is None else json.dumps(basis, sort_keys=True),
-             declared_by))
+             declared_by, unit_source))
         obs_id = cur.lastrowid
         conn.execute(
             """INSERT INTO observation_events
@@ -790,6 +808,7 @@ def record_batch(conn, records, batch_id, effective_at_by_file,
         columns = report.get("field_columns") or {}
         conversions = report.get("unit_conversions") or {}
         confidences = report.get("field_confidence") or {}
+        unit_sources = report.get("field_unit_source") or {}
         source_row = rec.get("source_row")
         for field in OBSERVED_FIELDS:
             if field not in rec:
@@ -803,7 +822,7 @@ def record_batch(conn, records, batch_id, effective_at_by_file,
             rows.append((str(sku), field, str(value), _to_num(value),
                          source_file, cell, conversions.get(field),
                          confidences.get(field), now, eff, eff_src,
-                         batch_id))
+                         batch_id, unit_sources.get(field)))
     if not rows:
         return 0
     with conn:
@@ -811,8 +830,8 @@ def record_batch(conn, records, batch_id, effective_at_by_file,
             """INSERT INTO observations
                (sku_id, field, value, value_num, source_file, source_cell,
                 conversion_applied, confidence, observed_at, effective_at,
-                effective_at_source, batch_id)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
+                effective_at_source, batch_id, unit_source)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
         # every new observation gets its proposed event, in one statement
         conn.execute(
             """INSERT INTO observation_events
