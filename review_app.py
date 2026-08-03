@@ -27,6 +27,7 @@ import demo
 import record_store as rs
 import review_queue as rq
 import severity
+import units
 from config import open_checkpointer, describe
 from graph import build_graph
 
@@ -393,6 +394,71 @@ def view_approvals(conn, ledger_path=None):
                                           reason, act, review["thread_id"])
                         st.success(f"Act #{act}: override recorded as training "
                                    f"signal in the store.")
+
+    st.divider()
+
+    # ---- unit ambiguity: assumptions routed by consequence ----
+    cards = units.ambiguity_cards(review["records"])
+    if cards["groups"] or cards["individual"]:
+        st.subheader(f"Unit assumptions "
+                     f"({len(cards['groups'])} to confirm, "
+                     f"{len(cards['individual'])} needing a decision)")
+
+    for i, card in enumerate(cards["groups"]):
+        with st.container(border=True):
+            st.markdown(f"**{units.group_label(card)}**")
+            st.caption("Every candidate reading lands the same tier, so the "
+                       "outcome does not depend on the unit. Confirming states "
+                       "the assumption rather than changing an answer.")
+            st.write("tier under each reading: "
+                     + ", ".join(f"{k} -> {v}" for k, v in card["tiers"].items()))
+            with st.expander(f"show all {card['count']}"):
+                st.dataframe(pd.DataFrame(card["members"])[
+                    ["sku_id", "source_file", "tier"]], width="stretch",
+                    height=200)
+            rev = st.text_input("Reviewer", key=f"ug{i}",
+                                value=demo.default_reviewer())
+            chosen = st.selectbox(
+                "Unit actually used by this source",
+                list(units.candidate_units(card["assumed_fields"][0])),
+                key=f"uu{i}")
+            if st.button(f"Confirm for all {card['count']}", key=f"ub{i}",
+                         disabled=not rev):
+                act = rs.record_act(
+                    conn, "approve", rev, card["count"],
+                    reason_code=f"unit confirmed: {chosen}",
+                    scope=f"unit:{card['source_file']}:"
+                          f"{','.join(card['assumed_fields'])}={chosen}",
+                    batch_id=review["thread_id"])
+                st.success(f"Act #{act}: {chosen} confirmed for "
+                           f"{card['count']} records from "
+                           f"{card['source_file']}.")
+
+    for i, card in enumerate(cards["individual"]):
+        with st.container(border=True):
+            st.markdown(f"**{card['sku_id']}**  ·  {card['source_file']}  ·  "
+                        f"THE UNIT DECIDES THE TIER")
+            for label, tier in card["tiers"].items():
+                st.write(f"- as {label}: **{tier}**")
+            st.caption("No reading is preselected. Picking one is the decision, "
+                       "and it is never made automatically.")
+            rev = st.text_input("Reviewer", key=f"ir_u{i}",
+                                value=demo.default_reviewer())
+            rsn = st.selectbox("Reason code", REASON_CODES, key=f"is_u{i}")
+            cols = st.columns(len(card["tiers"]) + 1)
+            for j, label in enumerate(card["tiers"]):
+                if cols[j].button(f"It is {label}", key=f"ib{i}_{j}",
+                                  disabled=not rev):
+                    act = rs.record_act(
+                        conn, "approve", rev, 1, reason_code=rsn,
+                        scope=f"unit:{card['source_file']}:"
+                              f"{','.join(card['assumed_fields'])}={label}",
+                        batch_id=review["thread_id"])
+                    st.success(f"Act #{act}: {card['sku_id']} recorded as {label}.")
+            if cols[-1].button("Needs customer follow-up", key=f"if{i}",
+                               disabled=not rev):
+                st.warning("Blocked pending customer confirmation. Sometimes "
+                           "the only honest answer is asking.")
 
     st.divider()
 

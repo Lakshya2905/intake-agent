@@ -142,7 +142,17 @@ def score(runner="pipeline"):
     # safety metric: of truly-near-boundary SKUs, how many did the agent route to review?
     r["boundary_flag_recall"] = round((tail["near_boundary"] == True).mean(), 4) if len(tail) else None
     # noise metric: of truly-clear SKUs, how many were needlessly flagged?
+    # This reads near_boundary, so it measures BOUNDARY noise only and must
+    # stay near zero: it is the "we do not cry wolf about tier lines" number.
     r["false_flag_rate"] = round((clear["near_boundary"] == True).mean(), 4) if len(clear) else None
+    # Separate line, deliberately. Routing an unstated unit to a person is not
+    # a false flag, it is the disclosure working, and it is expected to be HIGH
+    # on a cold source that states no units. Mixing the two into one noise
+    # number would make an honest disclosure read as a regression.
+    flags = m["validation_flags"].fillna("").astype(str)
+    r["unit_assumption_flag_rate"] = round(
+        flags.str.contains("unit_assumed:").mean(), 4) if len(m) else None
+    r["n_unit_assumed"] = int(flags.str.contains("unit_assumed:").sum())
 
     r["pass"] = all(r.get(k) is not None and r[k] >= v for k, v in FLOORS.items())
     return r
@@ -280,7 +290,8 @@ def report(runner="pipeline"):
     print(f"  tier accuracy, NEAR BOUNDARY:  {r1['tier_accuracy_near_boundary']:.1%}   <- tail, n={r1['n_near_boundary']}")
     print(f"  tier accuracy, clear:          {r1['tier_accuracy_clear']:.1%}")
     print(f"  boundary flag recall (safety): {r1['boundary_flag_recall']:.1%}")
-    print(f"  false flag rate (noise):       {r1['false_flag_rate']:.1%}")
+    print(f"  false flag rate (BOUNDARY):    {r1['false_flag_rate']:.1%}   <- must stay near zero")
+    print(f"  unit-assumption flag rate:     {r1['unit_assumption_flag_rate']:.1%}   <- disclosure, high on a source that states no units (n={r1['n_unit_assumed']})")
 
     print("\n===== V2 (adversarial set) =====")
     print(f"  coverage:                            {r2['coverage']:.1%}")
