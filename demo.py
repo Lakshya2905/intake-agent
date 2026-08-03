@@ -12,6 +12,7 @@ Per-session temp directories are the only way to give each visitor the
 populated dashboard the demo promises.
 """
 import os
+import sys
 import tempfile
 
 DEMO_ENV = "INTAKE_DEMO"
@@ -44,6 +45,14 @@ def banner(st):
         f"The demo is the doorway. The argument is the repository: two frozen "
         f"eval sets, an append-only record store, and a ship gate that runs in "
         f"CI on every push. [{REPO_URL}]({REPO_URL})")
+    # The hosting platform picks the interpreter, and its build log is not
+    # visible from here. Reporting it in the app makes the version a fact
+    # anyone can read instead of something someone has to go and look up.
+    st.caption(f"runtime: {runtime_version()}")
+
+
+def runtime_version():
+    return f"Python {sys.version.split()[0]}"
 
 
 def session_sandbox(st):

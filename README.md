@@ -8,6 +8,14 @@ contradicted by another file is routed to a person instead of resolved
 automatically. It is the first agent of a multi-agent supply chain system, and
 every component carries an explicit autonomy level.
 
+**Live demo:** https://intake-agent.streamlit.app
+
+A sandboxed demo instance on Streamlit Community Cloud. All data is synthetic
+and generated at startup, each browser session gets its own state, and
+everything resets when the app restarts. Nothing there is shared between
+visitors and nothing there is real. The demo is the doorway; this repository
+is the argument.
+
 Built on synthetic data. No client-specific logic anywhere.
 
 ## Quickstart
