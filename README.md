@@ -16,7 +16,7 @@ Built on synthetic data. No client-specific logic anywhere.
 git clone https://github.com/Lakshya2905/intake-agent.git
 cd intake-agent
 python3 -m venv venv && source venv/bin/activate
-pip install -r requirements-langgraph.txt   # pinned; do not install unpinned
+pip install -r requirements.txt   # pinned; do not install unpinned
 
 python synth_data.py          # 4 messy source files, incl. one duplicate
 python pipeline.py            # ingest, extract, validate, classify, stage
