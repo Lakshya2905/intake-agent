@@ -255,6 +255,131 @@ class QueueTest(unittest.TestCase):
             rs.resolve_conflict(self.conn, 1, [], "mchen", "")
 
 
+class CorroborationTest(unittest.TestCase):
+    """An observation restating the approved value is corroboration, not a
+    change. It is recorded with full provenance and never queued."""
+
+    def setUp(self):
+        self.conn = rs.open_store(":memory:")
+
+    def tearDown(self):
+        self.conn.close()
+
+    PROVENANCE = {"vendorD.csv": {"field_columns": {"unit_weight_lb": "WT",
+                                                    "unit_length_in": "LEN"},
+                                  "field_confidence": {"unit_weight_lb": 0.93}}}
+
+    def send_file(self, weight, batch, source="vendorD.csv", row=7):
+        """Ingest one file as the merge node would, provenance and all."""
+        return rs.record_batch(
+            self.conn,
+            [{"sku_id": "S1", "unit_weight_lb": weight, "unit_length_in": 12.0,
+              "source_file": source, "source_row": row}],
+            batch, {source: (MAR, rs.DECLARED)}, self.PROVENANCE)
+
+    def approve_everything(self, reviewer="jordan"):
+        ids = [r["id"] for r in self.conn.execute(
+            "SELECT id FROM observation_status WHERE status='proposed'")]
+        rs.bulk_approve(self.conn, ids, reviewer)
+
+    def test_resending_an_identical_file_creates_no_cards(self):
+        """The reported defect, end to end: approve a file, resend it
+        unchanged, and the queue must stay empty."""
+        self.send_file(19.6, "b1")
+        self.approve_everything()
+        before = self.conn.execute(
+            "SELECT COUNT(*) c FROM observations").fetchone()["c"]
+
+        self.send_file(19.6, "b2")   # byte-identical resend
+
+        queue = rq.flag_queue(self.conn)
+        self.assertEqual(queue["groups"], [], "no group card")
+        self.assertEqual(queue["individual"], [], "no individual card")
+        self.assertEqual(queue["conflicts"], [], "no conflict card")
+        self.assertEqual(rq.proposed_changes(self.conn), [])
+
+        after = self.conn.execute(
+            "SELECT COUNT(*) c FROM observations").fetchone()["c"]
+        self.assertEqual(after, before * 2,
+                         "the observations must still be recorded")
+
+    def test_the_corroborating_observations_are_retrievable(self):
+        self.send_file(19.6, "b1")
+        self.approve_everything()
+        self.send_file(19.6, "b2", source="vendorD.csv", row=9)
+
+        corroborating = rq.corroborating_observations(self.conn, batch_id="b2")
+        fields = sorted(o["field"] for o in corroborating)
+        self.assertEqual(fields, ["unit_length_in", "unit_weight_lb"])
+
+    def test_corroboration_keeps_its_provenance(self):
+        self.send_file(19.6, "b1")
+        self.approve_everything()
+        self.send_file(19.6, "b2", row=42)
+        weight = [o for o in rq.corroborating_observations(self.conn, batch_id="b2")
+                  if o["field"] == "unit_weight_lb"][0]
+        self.assertEqual(weight["source_cell"], "WT#row42")
+        self.assertEqual(weight["confidence"], 0.93)
+        self.assertEqual(weight["effective_at_source"], rs.DECLARED)
+
+    def test_a_real_change_still_produces_a_card(self):
+        self.send_file(19.6, "b1")
+        self.approve_everything()
+        self.send_file(19.8, "b2")
+        changes = rq.proposed_changes(self.conn)
+        self.assertEqual([c["field"] for c in changes], ["unit_weight_lb"],
+                         "the weight moved; the length did not")
+
+    def test_the_same_measurement_written_differently_is_corroboration(self):
+        self.send_file(19.6, "b1")
+        self.approve_everything()
+        self.send_file(19.60, "b2")
+        self.assertEqual(rq.proposed_changes(self.conn), [],
+                         "19.60 and 19.6 are one measurement, not a change")
+
+    def test_a_tiny_real_change_is_still_a_change(self):
+        """Tolerance decides how a change may be approved, never whether it is
+        one. A movement inside tolerance must still reach the queue, as a
+        bulk-approvable card rather than as nothing."""
+        self.send_file(19.6, "b1")
+        self.approve_everything()
+        self.send_file(19.61, "b2")
+        changes = rq.proposed_changes(self.conn)
+        self.assertEqual([c["field"] for c in changes], ["unit_weight_lb"])
+        queue = rq.flag_queue(self.conn)
+        self.assertEqual(sum(g["bulk_count"] for g in queue["groups"]), 1)
+
+    def test_corroboration_does_not_manufacture_a_conflict_later(self):
+        """A corroborating observation stays proposed. Left in the conflict
+        query it would disagree with the next genuine change and produce a
+        conflict between a source and history, which is not a conflict."""
+        self.send_file(19.6, "b1")
+        self.approve_everything()
+        self.send_file(19.6, "b2")           # corroboration
+        self.send_file(21.0, "b3")           # a real later change
+
+        queue = rq.flag_queue(self.conn)
+        self.assertEqual(queue["conflicts"], [], "no phantom conflict")
+        self.assertEqual([c["value"] for c in rq.proposed_changes(self.conn)
+                          if c["field"] == "unit_weight_lb"], ["21.0"])
+
+    def test_two_sources_genuinely_disagreeing_is_still_a_conflict(self):
+        self.send_file(19.6, "b1")
+        self.approve_everything()
+        self.send_file(20.4, "b2", source="vendorE.csv")
+        self.send_file(21.9, "b2", source="vendorF.csv")
+        conflicts = rq.open_conflicts(self.conn)
+        weights = [c for c in conflicts if c["field"] == "unit_weight_lb"]
+        self.assertEqual(len(weights), 1)
+        self.assertEqual(sorted(m["value"] for m in weights[0]["members"]),
+                         ["20.4", "21.9"])
+
+    def test_first_time_observations_are_not_corroboration(self):
+        self.send_file(19.6, "b1")
+        self.assertEqual(rq.corroborating_observations(self.conn), [],
+                         "nothing is approved yet, so nothing corroborates")
+
+
 class TierFlipTest(unittest.TestCase):
     def setUp(self):
         self.conn = rs.open_store(":memory:")

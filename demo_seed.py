@@ -11,9 +11,11 @@ masters: a future eval version bump would silently change what visitors see.
 What a seeded session contains:
   approvals view   one batch parked at the review gate, with a blocked row
                    and a near-boundary row in it
-  flags queue      one bulk-approvable group card (5 within-tolerance
-                   changes), one individual card (outside tolerance), and two
-                   conflict cards where two files disagree about one SKU
+  flags queue      one bulk-approvable group card (5 within-tolerance weight
+                   changes), individual cards including one genuinely outside
+                   tolerance, and two conflict cards where two files disagree
+                   about one SKU. Fields the refresh restates unchanged are
+                   corroboration and do not appear.
   change history   approved values with their approver, plus a human tier
                    override whose author differs from its approver
 """
