@@ -26,10 +26,20 @@ jobs:
           pip install -r requirements.txt
 
       # The graph runner is the canonical gate named in CLAUDE.md.
+      # pipefail is set explicitly: without it the pipeline's exit code is
+      # tee's, which is always 0, and a failing gate would report success.
       - name: Ship gate, graph runner
-        run: python eval_harness.py --graph
+        run: |
+          set -o pipefail
+          python eval_harness.py --graph | tee gate_output.txt
 
       # docs/record_store_spec.md requires the harness to pass on both
       # runners. A merge step that only works in one is not a comparison.
       - name: Ship gate, pipeline runner
         run: python eval_harness.py
+
+      # The README pastes the report verbatim because the numbers are the
+      # argument. A verbatim paste goes stale silently, so it is diffed here
+      # against the run above rather than re-run.
+      - name: README gate block is current
+        run: python check_readme_gate.py gate_output.txt
