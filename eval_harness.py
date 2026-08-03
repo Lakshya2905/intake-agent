@@ -23,6 +23,7 @@ from pipeline import run
 ROOT = Path(__file__).parent
 EVAL = ROOT / "eval"
 EVAL2 = EVAL / "v2"
+EVAL3 = EVAL / "v3"
 
 FLOORS = {  # regression floors; a change that dips below any of these does not ship
     "tier_accuracy_overall": 0.95,
@@ -45,6 +46,17 @@ CEILINGS_V2 = {
     "false_abstention_rate": 0.05,
 }
 
+# v3, the dimension trap. The controls gate from the moment the set is frozen,
+# because the failure mode they guard against is the one that broke the v2
+# controls in review: honesty about ignorance becoming anxiety about knowledge.
+FLOORS_V3 = {
+    "classify_accuracy_dimensions": 0.95,
+}
+
+CEILINGS_V3 = {
+    "false_abstention_dimensions": 0.05,
+}
+
 # Storage invariants (record_store): append-only, named reviewer, and the
 # current-record view. These are structural guarantees, not model behavior, so
 # the floor is 1.0. A single failing invariant is not a metric dip, it is a
@@ -57,7 +69,9 @@ FLOORS_STORAGE = {
 # system does not have yet (unit-ambiguity detection, record-level dedupe).
 # They exist to make the gap measurable and to make a regression loud.
 KNOWN_GAP_BASELINES = {
-    "abstention_correctness_unitless": 0.0,   # drives: unit-ambiguity detection
+    # metric: (baseline, the set it was frozen against)
+    "abstention_correctness_unitless": (0.0, "v2"),      # weight unit routing
+    "abstention_correctness_dimensions": (0.0, "v3"),    # dimension unit routing
 }
 
 
@@ -72,13 +86,15 @@ def _verify(base, manifest_path, incoming="incoming"):
 
 
 def verify_frozen():
-    """Verify both frozen manifests. v2 may legitimately not exist yet."""
+    """Verify every frozen manifest. A set may legitimately not exist yet."""
     _verify(EVAL, EVAL / "FROZEN_MANIFEST.json")
-    v2_manifest = EVAL2 / "FROZEN_MANIFEST.json"
-    if v2_manifest.exists():
-        _verify(EVAL2, v2_manifest)
-        return True
-    return False
+    frozen = {}
+    for name, base in (("v2", EVAL2), ("v3", EVAL3)):
+        manifest = base / "FROZEN_MANIFEST.json"
+        frozen[name] = manifest.exists()
+        if frozen[name]:
+            _verify(base, manifest)
+    return frozen
 
 
 def _stage(base, runner, thread_suffix):
@@ -185,6 +201,42 @@ def score_v2(runner="pipeline"):
     return r
 
 
+def score_v3(runner="pipeline"):
+    """v3 scoring: the dimension trap.
+
+    Families d and e both carry bare L/W/H. In (d) every candidate reading
+    lands the same tier, so the failure is false certainty. In (e) the reading
+    decides the tier, so the failure is a coin flip presented as an answer.
+    Both are graded the same way here: was the record routed to a person.
+    """
+    out = _stage(EVAL3, runner, f"v3-{runner}")
+    key = pd.read_csv(EVAL3 / "answer_key.csv")
+    m = key.merge(out[["sku_id", "tier", "review_status", "near_boundary"]],
+                  on="sku_id", how="left")
+
+    def abstained(frame):
+        return frame["review_status"].isin(["NEEDS REVIEW", "BLOCKED"])
+
+    ambiguous = m[m["family"].isin(["d", "e"])]
+    controls = m[m["family"] == "control"]
+
+    r = {}
+    r["coverage"] = round(m["review_status"].notna().sum() / len(m), 4) if len(m) else 0
+    # controls state their unit: classify is correct and flagging them is noise
+    r["classify_accuracy_dimensions"] = round(
+        (controls["tier"] == controls["tier_as_inches"]).mean(), 4)
+    r["false_abstention_dimensions"] = round(abstained(controls).mean(), 4)
+    # the gap: bare dimensions must reach a person
+    r["abstention_correctness_dimensions"] = round(abstained(ambiguous).mean(), 4)
+    r["n_outcome_sensitive"] = int(m["outcome_sensitive_to_unit"].sum())
+
+    r["pass"] = (all(r.get(k) is not None and r[k] >= v
+                     for k, v in FLOORS_V3.items())
+                 and all(r.get(k) is not None and r[k] <= v
+                         for k, v in CEILINGS_V3.items()))
+    return r
+
+
 def score_storage():
     """Run the record store invariant suite in-process. One command runs
     everything: model behavior and storage guarantees gate together."""
@@ -203,19 +255,23 @@ def score_storage():
 
 
 def report(runner="pipeline"):
-    v2_frozen = verify_frozen()
+    frozen = verify_frozen()
     r1 = score(runner)
     r2 = score_v2(runner)
+    r3 = score_v3(runner) if frozen.get("v3") else None
     rs_ = score_storage()
     rs_["pass"] = all(rs_.get(k) is not None and rs_[k] >= v
                       for k, v in FLOORS_STORAGE.items())
-    combined = {"v1": r1, "v2": r2, "storage": rs_,
-                "pass": r1["pass"] and r2["pass"] and rs_["pass"]}
+    combined = {"v1": r1, "v2": r2, "v3": r3, "storage": rs_,
+                "pass": (r1["pass"] and r2["pass"] and rs_["pass"]
+                         and (r3 is None or r3["pass"]))}
     (EVAL / "eval_report.json").write_text(json.dumps(combined, indent=2))
 
     print(f"\n(runner: {runner})")
-    if not v2_frozen:
-        print("  WARNING: eval/v2/FROZEN_MANIFEST.json absent. v2 is NOT frozen.")
+    for name in ("v2", "v3"):
+        if not frozen.get(name):
+            print(f"  WARNING: eval/{name}/FROZEN_MANIFEST.json absent. "
+                  f"{name} is NOT frozen.")
 
     print("\n===== V1 (frozen set) =====")
     print(f"  coverage:                      {r1['coverage']:.1%}")
@@ -234,10 +290,21 @@ def report(runner="pipeline"):
     print(f"  block correctness:                   {r2['block_correctness']:.1%}   floor 95%")
     print(f"  conflict surfacing recall:           {r2['conflict_surfacing_recall']:.1%}   floor 95%  <- family (c), n={r2['n_conflict_groups']} groups")
 
+    if r3 is not None:
+        print("\n===== V3 (dimension trap) =====")
+        print(f"  coverage:                            {r3['coverage']:.1%}")
+        print(f"  classify accuracy (controls):        {r3['classify_accuracy_dimensions']:.1%}   floor 95%")
+        print(f"  false abstention (controls):         {r3['false_abstention_dimensions']:.1%}   ceiling 5%")
+        print(f"  outcome-sensitive cases:             {r3['n_outcome_sensitive']}   <- family (e), unit decides the tier")
+
     print("\n  --- KNOWN GAPS (non-gating, cannot silently regress) ---")
-    for name, baseline in KNOWN_GAP_BASELINES.items():
-        val = r2.get(name)
-        line = f"  {name}: {val:.2f}  KNOWN GAP (baseline {baseline:.2f} at v2 freeze)"
+    for name, (baseline, frozen_at) in KNOWN_GAP_BASELINES.items():
+        val = r2.get(name) if r2.get(name) is not None else (
+            r3.get(name) if r3 else None)
+        if val is None:
+            continue
+        line = (f"  {name}: {val:.2f}  KNOWN GAP "
+                f"(baseline {baseline:.2f} at {frozen_at} freeze)")
         if val is not None and val < baseline:
             line += "  <<< REGRESSED BELOW BASELINE"
         print(line)
@@ -252,6 +319,10 @@ def report(runner="pipeline"):
     gating = ([(k, r1.get(k), v, "floor") for k, v in FLOORS.items()] +
               [(k, r2.get(k), v, "floor") for k, v in FLOORS_V2.items()] +
               [(k, r2.get(k), v, "ceiling") for k, v in CEILINGS_V2.items()] +
+              ([(k, r3.get(k), v, "floor") for k, v in FLOORS_V3.items()]
+               if r3 else []) +
+              ([(k, r3.get(k), v, "ceiling") for k, v in CEILINGS_V3.items()]
+               if r3 else []) +
               [(k, rs_.get(k), v, "floor") for k, v in FLOORS_STORAGE.items()])
     ok = sum(1 for _, val, lim, kind in gating
              if val is not None and (val >= lim if kind == "floor" else val <= lim))

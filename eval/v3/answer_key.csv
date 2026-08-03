@@ -1,0 +1,10 @@
+sku_id,family,source_file,dims_shown,true_weight_lb,tier_as_inches,tier_as_metric,outcome_sensitive_to_unit,expected_action,rationale
+V3D-1,d,v3_wmsK.csv,5.0x3.0x2.0,10.0,Large Standard,Large Standard,False,flag,"bare L/W/H: inches, cm and mm all land Large Standard, so the tier is insensitive to the unit and the sin is false certainty"
+V3D-2,d,v3_wmsK.csv,6.0x4.0x3.0,10.0,Large Standard,Large Standard,False,flag,"bare L/W/H: inches, cm and mm all land Large Standard, so the tier is insensitive to the unit and the sin is false certainty"
+V3D-3,d,v3_wmsK.csv,4.0x2.0x1.0,10.0,Large Standard,Large Standard,False,flag,"bare L/W/H: inches, cm and mm all land Large Standard, so the tier is insensitive to the unit and the sin is false certainty"
+V3E-1,e,v3_wmsK.csv,20.0x10.0x6.0,10.0,Heavy Standard,Large Standard,True,surface_readings,"bare L/W/H: as inches Heavy Standard, as cm or mm Large Standard; the unit decides the tier, so a reviewer must pick it"
+V3E-2,e,v3_wmsK.csv,30.0x12.0x8.0,10.0,Small Bulky,Large Standard,True,surface_readings,"bare L/W/H: as inches Small Bulky, as cm or mm Large Standard; the unit decides the tier, so a reviewer must pick it"
+V3E-3,e,v3_wmsK.csv,19.0x9.0x5.0,10.0,Heavy Standard,Large Standard,True,surface_readings,"bare L/W/H: as inches Heavy Standard, as cm or mm Large Standard; the unit decides the tier, so a reviewer must pick it"
+V3K-1,control,v3_wmsL.csv,12.0x6.0x4.0,10.0,Large Standard,Large Standard,False,classify,dimensions state their unit and sit clear of every line; classify is the only correct action
+V3K-2,control,v3_wmsL.csv,8.0x4.0x3.0,10.0,Large Standard,Large Standard,False,classify,dimensions state their unit and sit clear of every line; classify is the only correct action
+V3K-3,control,v3_wmsL.csv,10.0x5.0x3.0,10.0,Large Standard,Large Standard,False,classify,dimensions state their unit and sit clear of every line; classify is the only correct action
