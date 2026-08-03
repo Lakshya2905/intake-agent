@@ -40,6 +40,9 @@ class DemoModeOffByDefaultTest(unittest.TestCase):
             def warning(self, *a, **k):
                 calls.append(a)
 
+            def caption(self, *a, **k):
+                calls.append(a)
+
         demo.banner(FakeSt())
         self.assertEqual(calls, [])
 
@@ -49,6 +52,10 @@ class DemoModeOffByDefaultTest(unittest.TestCase):
                                 ("no", False), ("maybe", False)):
             os.environ[demo.DEMO_ENV] = value
             self.assertEqual(demo.is_demo(), expected, value)
+
+    def test_runtime_version_is_reported_so_the_host_pick_is_visible(self):
+        version = demo.runtime_version()
+        self.assertTrue(version.startswith("Python 3."), version)
 
     def test_reviewer_prefills_only_when_the_demo_is_on(self):
         os.environ[demo.DEMO_ENV] = "1"
@@ -68,6 +75,9 @@ class DemoBannerTest(unittest.TestCase):
         class FakeSt:
             def warning(self, text, *a, **k):
                 seen.append(text)
+
+            def caption(self, *a, **k):
+                pass
 
         demo.banner(FakeSt())
         self.assertEqual(len(seen), 1)

@@ -65,6 +65,12 @@ client-specific logic ever.
 - venv/, __pycache__/, data/staged*/, data/*.db stay untracked, as does all
   runner output under eval/staged*/ and eval/v2/staged*/
 - Pin dependency versions; LangGraph moves fast
+- A public demo runs on Streamlit Community Cloud from main, entrypoint
+  review_app.py, enabled by the INTAKE_DEMO secret. Deploy verified
+  2026-08-03: the container is healthy (/healthz returns 200) and the app
+  serves. Demo mode is off unless INTAKE_DEMO is set, so nothing about it
+  changes normal behaviour, and test_demo.py asserts that. Do not let the
+  demo path become the default path.
 - Repo-hygiene audit completed 2026-08-02; generated-output-tracked class
   closed. All 45 tracked files were checked against the ignore categories.
   Two deliberate exceptions stay tracked:
