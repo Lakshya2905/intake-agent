@@ -47,11 +47,31 @@ def tier_flip(conn, sku_id, field, proposed_value, current_map=None):
     return (cur["tier"], new["tier"], cur["tier"] != new["tier"])
 
 
+# An observation that restates the approved value is CORROBORATION, not a
+# change. Two sources agreeing is real information and the observation is kept
+# with its full provenance, but it is not something a person has to decide, so
+# it never becomes a card.
+#
+# Equality here is exact, deliberately. Tolerance decides how a change may be
+# APPROVED, never whether something is a change at all. Reusing it here would
+# silently swallow small real movements. Numeric comparison is used when both
+# sides parsed, so "19.60" and "19.6" are recognised as the same measurement
+# rather than as a change of formatting.
+_SAME_AS_CURRENT = """
+    (s.value = c.value
+     OR (s.value_num IS NOT NULL AND c.value_num IS NOT NULL
+         AND s.value_num = c.value_num))
+"""
+
+
 def proposed_changes(conn, batch_id=None):
-    """Proposed observations targeting a field that ALREADY has an approved
-    value. A first-time observation is not a change; it goes through batch
-    approval in the approvals view."""
-    sql = """
+    """Proposed observations that would CHANGE a field's approved value.
+
+    A first-time observation is not a change; it goes through batch approval
+    in the approvals view. An observation restating the current approved value
+    is not a change either; see corroborating_observations.
+    """
+    sql = f"""
         SELECT s.id, s.sku_id, s.field, s.value, s.source_file, s.batch_id,
                s.effective_at, s.effective_at_source, s.confidence,
                c.value AS current_value, c.id AS current_id,
@@ -62,11 +82,38 @@ def proposed_changes(conn, batch_id=None):
           JOIN current_records c
             ON c.sku_id = s.sku_id AND c.field = s.field
          WHERE s.status = 'proposed' AND s.id != c.id
+           AND NOT {_SAME_AS_CURRENT}
     """
     params = []
     if batch_id is not None:
         sql += " AND s.batch_id = ?"
         params.append(batch_id)
+    return [dict(r) for r in conn.execute(sql + " ORDER BY s.sku_id, s.field",
+                                          params)]
+
+
+def corroborating_observations(conn, sku_id=None, field=None, batch_id=None):
+    """Observations that restate the current approved value.
+
+    Kept and queryable rather than discarded: a second source agreeing is
+    evidence about the record, and its provenance (which file, which cell,
+    which data date) is worth having. It simply is not a decision anyone has
+    to make, so it stays out of the queue.
+    """
+    sql = f"""
+        SELECT s.*, c.id AS current_id, c.decided_by AS current_approved_by
+          FROM observation_status s
+          JOIN current_records c
+            ON c.sku_id = s.sku_id AND c.field = s.field
+         WHERE s.status = 'proposed' AND s.id != c.id
+           AND {_SAME_AS_CURRENT}
+    """
+    params = []
+    for column, value in (("s.sku_id", sku_id), ("s.field", field),
+                          ("s.batch_id", batch_id)):
+        if value is not None:
+            sql += f" AND {column} = ?"
+            params.append(value)
     return [dict(r) for r in conn.execute(sql + " ORDER BY s.sku_id, s.field",
                                           params)]
 
@@ -77,25 +124,31 @@ def open_conflicts(conn, batch_id=None):
     One entry per SKU-field regardless of how many sources disagree, so the
     dashboard never renders one card per file pair.
     """
-    sql = """
-        SELECT sku_id, field, COUNT(DISTINCT value) AS n
-          FROM observation_status
-         WHERE status = 'proposed' AND value IS NOT NULL
+    # Corroboration is excluded here too. An observation restating the
+    # approved value would otherwise sit proposed forever and manufacture a
+    # conflict against the next genuine change, which is a disagreement
+    # between a source and history rather than between two sources.
+    open_rows = f"""
+          FROM observation_status s
+          LEFT JOIN current_records c
+            ON c.sku_id = s.sku_id AND c.field = s.field
+         WHERE s.status = 'proposed' AND s.value IS NOT NULL
+           AND (c.id IS NULL OR NOT {_SAME_AS_CURRENT})
     """
+    sql = "SELECT s.sku_id, s.field, COUNT(DISTINCT s.value) AS n" + open_rows
     params = []
     if batch_id is not None:
-        sql += " AND batch_id = ?"
+        sql += " AND s.batch_id = ?"
         params.append(batch_id)
-    sql += " GROUP BY sku_id, field HAVING n > 1"
+    sql += " GROUP BY s.sku_id, s.field HAVING n > 1"
 
     out = []
     for row in conn.execute(sql, params).fetchall():
         members = conn.execute(
-            """SELECT id, value, source_file, effective_at,
-                      effective_at_source, confidence
-                 FROM observation_status
-                WHERE status = 'proposed' AND sku_id = ? AND field = ?
-             ORDER BY value""", (row["sku_id"], row["field"])).fetchall()
+            "SELECT s.id, s.value, s.source_file, s.effective_at, "
+            "s.effective_at_source, s.confidence" + open_rows +
+            " AND s.sku_id = ? AND s.field = ? ORDER BY s.value",
+            (row["sku_id"], row["field"])).fetchall()
         out.append({"sku_id": row["sku_id"], "field": row["field"],
                     "members": [dict(m) for m in members]})
     return out
