@@ -72,7 +72,7 @@ Current output:
   outcome-sensitive cases:             3   <- family (e), unit decides the tier
 
 ===== STORAGE INVARIANTS (record store) =====
-  invariant tests passing:             220/220   floor 100%
+  invariant tests passing:             242/242   floor 100%
 
 ===== COMBINED =====
   gating metrics passing: 14/14
@@ -132,8 +132,14 @@ is the disclosure working.
 
 ## Design docs
 
+- [EVALS.md](docs/EVALS.md): start here on the evals. The trap mechanism, the
+  red-metric lifecycle of all three closed gaps, every gating metric, and the
+  traps designed but not yet frozen.
 - [ADR-002](docs/ADR-002.md): record-level truth, ingest adapters, consumer
   contracts. The why.
+- [eval v1 spec](docs/eval_v1_spec.md): the original frozen set, its three
+  vendor conventions and what the plumbing metrics gate, written after the
+  freeze for parity with v2 and v3.
 - [eval v2 spec](docs/eval_v2_spec.md): the adversarial set, its metrics and
   floors, and what each case is testing.
 - [record store spec](docs/record_store_spec.md): append-only observations,
